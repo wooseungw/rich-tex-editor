@@ -546,6 +546,11 @@ mark.rt-hl {
 .rt-minipage {
   text-align: left;
 }
+/* A minipage in \fbox or \colorbox carries the frame itself (see framedMinipage in preview.ts). */
+.rt-minipage.rt-fbox,
+.rt-minipage.rt-colorbox {
+  padding: 0.3em 0.35em;
+}
 .rt-subfloat .rt-caption {
   max-width: none;
   margin-top: 0.3em;

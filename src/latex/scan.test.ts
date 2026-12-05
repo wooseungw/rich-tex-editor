@@ -267,3 +267,33 @@ test('pictures in a line of text: \\tikz and \\xymatrix', () => {
   assert.equal(first('\\begin{xy}(0,0)*{A}\\end{xy}', 'verbatim')?.env, 'xy')
   assert.equal(scan('x \\tikz \\draw (0,0)\n\nnext; y').constructs.filter((c) => c.kind === 'picture').length, 0, 'a paragraph break ends the search')
 })
+
+test('a longtable is a numbered table: its first caption counts, its label resolves', () => {
+  const src = [
+    '\\begin{longtable}{ll}',
+    '\\caption{First}\\label{tab:a}\\\\',
+    '\\endfirsthead',
+    '\\caption[]{First, continued}\\\\',
+    '\\endhead',
+    'a & b \\\\',
+    '\\end{longtable}',
+    '\\begin{table}\\caption{Second}\\label{tab:b}\\end{table}',
+    '\\begin{longtable}{l}',
+    'x',
+    '\\end{longtable}'
+  ].join('\n')
+  const r = scan(src)
+  assert.deepEqual(r.labels.get('tab:a'), { number: '1', kind: 'table' })
+  assert.deepEqual(r.labels.get('tab:b'), { number: '2', kind: 'table' })
+  const prefixes = r.constructs.flatMap((c) => (c.kind === 'format' && c.style === 'caption' ? [c.prefix ?? null] : []))
+  assert.deepEqual(prefixes, ['Table 1', null, 'Table 2'])
+  // Each table knows how many numbered tables come before it, to number its own caption.
+  const tables = r.constructs.flatMap((c) => (c.kind === 'table' ? [c.tablesBefore] : []))
+  assert.deepEqual(tables, [0, 2])
+})
+
+test('tables before a longtable are counted across chapters, as the preview numbers them', () => {
+  const src = '\\chapter{A}\n\\begin{table}\\caption{X}\\end{table}\n\\chapter{B}\n\\begin{longtable}{l}\\caption{Y}\\\\ a \\end{longtable}'
+  const table = scan(src).constructs.find((c) => c.kind === 'table')
+  assert.equal(table && table.kind === 'table' ? table.tablesBefore : null, 1)
+})

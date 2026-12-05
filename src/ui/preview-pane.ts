@@ -1,3 +1,5 @@
+import { uiText } from '../i18n/index'
+
 /**
  * The rendered document beside the source in split mode. Blocks carry `data-line` (the source
  * line they start on), which drives scroll sync both ways and double-click-to-source.
@@ -13,7 +15,7 @@ export class PreviewPane {
     this.root = document.createElement('div')
     this.root.className = 'rt-preview-pane'
     this.root.tabIndex = 0
-    this.root.setAttribute('aria-label', 'Document preview')
+    this.root.setAttribute('aria-label', uiText('documentPreview'))
     this.content = document.createElement('div')
     this.content.className = 'rt-preview'
     this.root.append(this.content)

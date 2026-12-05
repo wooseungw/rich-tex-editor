@@ -1,5 +1,6 @@
 import type { LoadedImage, ImageLoader } from './editor/image-loader'
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, type TexLocation, UPLOAD_CHUNK_BYTES } from './protocol'
+import { uiText } from './i18n/index'
 import { sha256Hex } from './sha256'
 
 /**
@@ -267,13 +268,13 @@ export class ImageStore implements ImageLoader {
   /** Saves an image under `figures/` next to the .tex file; answers the `\includegraphics` path. */
   async save(file: File, name: string, onProgress?: (fraction: number) => void): Promise<string> {
     if (file.size > MAX_IMAGE_BYTES) {
-      throw new ImageError(`${name} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`, 'too_large')
+      throw new ImageError(uiText('imageTooLarge', { name, mb: MAX_IMAGE_BYTES / 1024 / 1024 }), 'too_large')
     }
     const location = await this.locate()
     if (!location) {
       // Without the file's place on disk the image would land in some other folder and the
       // inserted path would not resolve: ask for a save instead.
-      throw new ImageError('save the .tex file first (⌘S), so the image can go next to it', 'not_located')
+      throw new ImageError(uiText('saveTexFirst'), 'not_located')
     }
     const bytes = new Uint8Array(await file.arrayBuffer())
     try {
@@ -293,7 +294,7 @@ export class ImageStore implements ImageLoader {
       if (named) this.bump()
       return path
     } catch (err) {
-      throw new ImageError(`Could not save ${name}`, codeOf(err))
+      throw new ImageError(uiText('couldNotSave', { name }), codeOf(err))
     }
   }
 }

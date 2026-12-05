@@ -262,7 +262,7 @@ a & b & c \\ \hline\hline
   assert.match(booktabs, /<tr class="rt-rt-thick"[^>]*><td class="rt-al-l">H/)
   assert.match(booktabs, /<tr class="rt-rt-thin rt-rb-thick"/)
   const px = html('\\begin{tabular}{>{\\centering\\arraybackslash}p{2cm}*{2}{c}} a & b & c \\end{tabular}')
-  assert.ok(px.includes('<td class="rt-al-c rt-wrap" style="width:2cm">a</td>'), px)
+  assert.ok(px.includes('<td class="rt-al-c rt-wrap" style="width:2cm;min-width:2cm">a</td>'), px)
   assert.ok(px.includes('<td class="rt-al-c">b</td>'), px)
 })
 
@@ -455,4 +455,44 @@ test('pictures TeX draws are marked with where they begin, for the editor to dra
   const files = html('\\input{figures/loss.pgf}\n\n\\input{chapters/one}')
   assert.match(files, /data-pic="0"/)
   assert.match(files, /Included file/)
+})
+
+test('a column with a given width keeps it when the table is wider than the page', () => {
+  // Otherwise the browser squeezes the paragraph column to its longest word, and wide cells
+  // elsewhere keep the table overflowing anyway.
+  const out = html('\\begin{tabular}{@{}>{\\raggedright\\arraybackslash}p{63mm}> {\\centering\\arraybackslash}p{22.5mm}w{r}{2cm}l@{}}\na & b & c & d\n\\end{tabular}')
+  assert.match(out, /<td class="rt-al-l rt-wrap" style="width:63mm;min-width:63mm">a<\/td>/, out)
+  assert.match(out, /<td class="rt-al-c rt-wrap" style="width:22.5mm;min-width:22.5mm">b<\/td>/, out)
+  assert.match(out, /<td class="rt-al-r" style="width:2cm;min-width:2cm">c<\/td>/, out)
+  assert.match(out, /<td class="rt-al-l">d<\/td>/, out)
+})
+
+test('a box around a minipage is as wide as the minipage, not as its text', () => {
+  // A percentage width inside a shrink-to-fit box would be a share of the box's own text width.
+  const out = html('\\fbox{\\begin{minipage}{0.91\\linewidth}\\centering\nA\\\\[3pt]\nB\n\\end{minipage}}')
+  assert.match(out, /<div class="rt-minipage rt-fbox" style="width:91%"/, out)
+  assert.ok(!out.includes('<span class="rt-fbox">'), out)
+  assert.match(html('\\colorbox{gray}{\\begin{minipage}{5cm}x\\end{minipage}}'), /<div class="rt-minipage rt-colorbox" style="width:/)
+  // Anything else in the box keeps the wrapper.
+  assert.match(html('\\fbox{a \\begin{minipage}{3cm}x\\end{minipage}}'), /<span class="rt-fbox">a /)
+  assert.match(html('\\fbox{\\begin{minipage}{3cm}x\\end{minipage}\\begin{minipage}{3cm}y\\end{minipage}}'), /<span class="rt-fbox">/)
+})
+
+test('a piece of a document can start its table numbers where the document is', () => {
+  const src = '\\begin{longtable}{l}\\caption{C}\\label{t}\\\\ a \\\\ \\end{longtable} \\ref{t}'
+  const out = renderPreview(src, { ...stub, tablesBefore: 2 }).html
+  assert.match(out, /<span class="rt-caption-label">Table 3:<\/span>/, out)
+  assert.ok(text(out).endsWith('3'), out)
+})
+
+test('a starred longtable caption is not numbered and does not count', () => {
+  const out = html('\\begin{longtable}{l}\\caption*{Notes}\\\\ a \\\\ \\end{longtable}\n\n\\begin{table}\\caption{B}\\end{table}')
+  assert.ok(text(out).includes('Notes'), out)
+  assert.ok(!out.includes('Table 1: </span>Notes') && !/Table \d+:<\/span> Notes/.test(out), out)
+  assert.match(out, /Table 1:<\/span> B/, out)
+})
+
+test('only a column with an absolute width gets a minimum', () => {
+  const out = html('\\begin{tabular}{p{0.5\\linewidth}l} a & b \\end{tabular}')
+  assert.match(out, /<td class="rt-al-p rt-wrap" style="width:50%">a<\/td>/, out)
 })

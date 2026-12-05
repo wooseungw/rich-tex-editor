@@ -5,6 +5,8 @@ import { imageLoader, refreshImages } from './editor/image-loader'
 import { headOf, pictureAt, pictureRenderer, refreshPictures, type PictureView, type ShownPicture } from './editor/picture-spec'
 import { renderMathOrThrow } from './editor/math-render'
 import { createEditor, type Mode, replaceText, setBoundaries, setMode, setReadOnly } from './editor/setup'
+import { documentLanguage } from './i18n/document'
+import { uiPlural, uiText } from './i18n/index'
 import { ImageError, imageName, ImageStore, isImageFile } from './images'
 import { PictureStore } from './pictures'
 import { renderPreview } from './latex/preview'
@@ -69,7 +71,7 @@ async function main(): Promise<void> {
   divider.className = 'rt-divider'
   divider.setAttribute('role', 'separator')
   divider.setAttribute('aria-orientation', 'vertical')
-  divider.setAttribute('aria-label', 'Resize preview')
+  divider.setAttribute('aria-label', uiText('resizePreview'))
   const preview = new PreviewPane()
   main.append(editorPane, divider, preview.root)
 
@@ -154,7 +156,7 @@ async function main(): Promise<void> {
       if (!img) {
         img = document.createElement('img')
         img.className = 'rt-picture-img'
-        img.alt = 'Picture drawn by TeX'
+        img.alt = uiText('pictureAlt')
         img.src = picture.url
         previewPictureImgs.set(picture.url, img)
       }
@@ -182,16 +184,19 @@ async function main(): Promise<void> {
       }
       if (v.state === 'failed') {
         const e = v.error
-        box.title = `${e.where === 'picture' && e.line !== null ? `Line ${e.line}: ` : ''}${e.message}${e.context ? `\n${e.context}` : ''}`
+        box.title = `${e.where === 'picture' && e.line !== null ? `${uiText('line', { n: e.line })}: ` : ''}${e.message}${e.context ? `\n${e.context}` : ''}`
         if (!drawing) {
           const name = box.querySelector('.rt-graphic-name')
-          if (name) name.textContent = `Not drawn: ${e.message}`
+          if (name) name.textContent = uiText('notDrawn', { message: e.message })
         }
       } else if (v.state === 'pending' && !drawing) {
         const name = box.querySelector('.rt-graphic-name')
-        if (name && !name.textContent?.startsWith('Drawing')) name.textContent = `Drawing ${name.textContent ?? ''} with TeX…`
+        if (name instanceof HTMLElement && !name.dataset.drawing) {
+          name.dataset.drawing = ''
+          name.textContent = uiText('drawingNamed', { name: name.textContent ?? '' })
+        }
       } else if (v.state === 'off' && v.message) {
-        box.title = `Not drawn: ${v.message}`
+        box.title = uiText('notDrawn', { message: v.message })
       }
     }
     // Elements of drawings no longer in the document go.
@@ -269,20 +274,20 @@ async function main(): Promise<void> {
     for (const [i, file] of files.entries()) {
       const name = imageName(file, pasted)
       const label = files.length > 1 ? ` (${i + 1}/${files.length})` : ''
-      toolbar.setStatus(`Saving ${name}${label}…`)
+      toolbar.setStatus(uiText('saving', { name, count: label }))
       try {
         paths.push(
-          await images.save(file, name, (f) => toolbar.setStatus(`Saving ${name}${label}… ${Math.round(f * 100)}%`))
+          await images.save(file, name, (f) => toolbar.setStatus(uiText('savingProgress', { name, count: label, percent: Math.round(f * 100) })))
         )
       } catch (err) {
-        const reason = err instanceof ImageError && err.code === 'unavailable' ? 'the plugin worker is not running' : err instanceof Error ? err.message : String(err)
-        toolbar.setStatus(`Image not saved: ${reason}`, 'error', 8000)
+        const reason = err instanceof ImageError && err.code === 'unavailable' ? uiText('workerNotRunning') : err instanceof Error ? err.message : String(err)
+        toolbar.setStatus(uiText('imageNotSaved', { reason }), 'error', 8000)
         console.warn('Rich TeX Editor: image save failed', err)
         if (err instanceof ImageError && err.code === 'not_located') break
       }
     }
     if (paths.length === 0 || view.state.readOnly) return
-    toolbar.setStatus(paths.length === 1 ? `Saved ${paths[0]}` : `Saved ${paths.length} images`, 'normal', 3000)
+    toolbar.setStatus(paths.length === 1 ? uiText('savedFile', { path: paths[0] }) : uiPlural('savedImages', paths.length), 'normal', 3000)
     insertFigures(paths, Math.min(at.pos, view.state.doc.length))
   }
 
@@ -393,7 +398,7 @@ async function main(): Promise<void> {
   if (doc.readOnly) {
     const banner = document.createElement('div')
     banner.className = 'rt-banner'
-    banner.textContent = 'This file is read-only.'
+    banner.textContent = uiText('readOnly')
     app.insertBefore(banner, main)
   }
   toolbar.setReadOnly(doc.readOnly)
@@ -524,7 +529,7 @@ async function main(): Promise<void> {
     const title = (/\\title\{([^{}]*)\}/.exec(text)?.[1] ?? 'Document').trim() || 'Document'
     const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c)
     const page = `<!doctype html>
-<html lang="en">
+<html lang="${documentLanguage(text)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -559,6 +564,6 @@ void main().catch((err) => {
   console.error('Rich TeX Editor failed to start', err)
   const message = document.createElement('pre')
   message.className = 'rt-fatal'
-  message.textContent = `Rich TeX Editor could not start:\n${err instanceof Error ? err.message : String(err)}`
+  message.textContent = `${uiText('couldNotStart')}\n${err instanceof Error ? err.message : String(err)}`
   document.body.append(message)
 })

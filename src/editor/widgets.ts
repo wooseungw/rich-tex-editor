@@ -1,5 +1,6 @@
 import { type EditorView, WidgetType } from '@codemirror/view'
 import type { MacroMap } from '../latex/macros'
+import { uiPlural, uiText } from '../i18n/index'
 import { plainText } from '../latex/scan'
 import { renderFragment } from './fragment'
 import { imageLoader, type LoadedImage } from './image-loader'
@@ -158,7 +159,7 @@ export class TitleWidget extends RevealWidget {
       part.textContent = text
       el.append(part)
     }
-    add('cm-rt-titleblock-title', this.title || 'Untitled')
+    add('cm-rt-titleblock-title', this.title || uiText('untitled'))
     add('cm-rt-titleblock-author', this.author)
     add('cm-rt-titleblock-date', this.date)
     return this.mark(el)
@@ -239,16 +240,16 @@ export class PreambleWidget extends RevealWidget {
   override toDOM(): HTMLElement {
     const el = document.createElement('div')
     el.className = 'cm-rt-preamble-fold'
-    el.title = 'Click to edit the preamble'
+    el.title = uiText('editPreamble')
     const label = document.createElement('span')
     label.className = 'cm-rt-preamble-fold-label'
-    label.textContent = 'Preamble'
+    label.textContent = uiText('preamble')
     const summary = document.createElement('span')
     summary.className = 'cm-rt-preamble-fold-summary'
     summary.textContent = this.summary
     const count = document.createElement('span')
     count.className = 'cm-rt-preamble-fold-count'
-    count.textContent = `${this.lines} ${this.lines === 1 ? 'line' : 'lines'}`
+    count.textContent = uiPlural('lines', this.lines)
     el.append(label, summary, count)
     return this.mark(el)
   }
@@ -257,23 +258,30 @@ export class PreambleWidget extends RevealWidget {
   }
 }
 
-/** A `tabular` drawn as a table by the preview renderer. */
+/** A `tabular` drawn as a table by the preview renderer. A longtable's caption is numbered after
+ *  the `tablesBefore` numbered tables before it. */
 export class TableWidget extends RevealWidget {
   constructor(
     readonly source: string,
     readonly preamble: string,
-    reveal: number
+    reveal: number,
+    readonly tablesBefore = 0
   ) {
     super(reveal)
   }
   override eq(other: TableWidget): boolean {
-    return other.source === this.source && other.preamble === this.preamble && other.reveal === this.reveal
+    return (
+      other.source === this.source &&
+      other.preamble === this.preamble &&
+      other.reveal === this.reveal &&
+      other.tablesBefore === this.tablesBefore
+    )
   }
   override toDOM(): HTMLElement {
     const el = document.createElement('div')
     el.className = 'cm-rt-table rt-preview rt-embed'
     // The renderer escapes every piece of source text it puts in its HTML.
-    el.innerHTML = renderFragment(this.source, this.preamble)
+    el.innerHTML = renderFragment(this.source, this.preamble, this.tablesBefore)
     return this.mark(el)
   }
   override get estimatedHeight(): number {
@@ -344,19 +352,19 @@ export class PictureWidget extends RevealWidget {
     if (v.state === 'pending' && this.placement !== 'inline') {
       const note = document.createElement('div')
       note.className = 'cm-rt-picture-note cm-rt-picture-working'
-      note.textContent = picture ? 'Redrawing with TeX…' : 'Drawing with TeX…'
+      note.textContent = uiText(picture ? 'redrawing' : 'drawing')
       el.append(note)
     } else if (v.state === 'failed' && this.placement !== 'inline') {
       el.append(this.failure(editor, v.error))
     } else if (v.state === 'off' && v.message) {
       const note = document.createElement('div')
       note.className = 'cm-rt-picture-note'
-      note.textContent = `Not drawn: ${v.message}`
+      note.textContent = uiText('notDrawn', { message: v.message })
       el.append(note)
     }
     if (v.state === 'failed') el.classList.add('cm-rt-picture-failed')
     if (this.placement === 'block' || this.placement === 'inline') {
-      el.title = picture ? `${picture.label}${picture.notes.length ? `\n${picture.notes.join('\n')}` : ''}\nClick to edit` : 'Click to edit'
+      el.title = picture ? `${picture.label}${picture.notes.length ? `\n${picture.notes.join('\n')}` : ''}\n${uiText('clickToEdit')}` : uiText('clickToEdit')
       return this.mark(el)
     }
     return el
@@ -368,7 +376,7 @@ export class PictureWidget extends RevealWidget {
     const scale = renderer ? renderer.scale(picture, fontPx) : 1.33
     const img = document.createElement('img')
     img.className = 'cm-rt-picture-img'
-    img.alt = 'Picture drawn by TeX'
+    img.alt = uiText('pictureAlt')
     img.draggable = false
     img.src = picture.url
     img.style.width = `${(picture.width * scale).toFixed(2)}px`
@@ -390,7 +398,10 @@ export class PictureWidget extends RevealWidget {
       link.href = '#'
       const pos = this.lineStarts[error.line - 1]
       // The document's line number, as the person sees it in the gutter and in TeX's own log.
-      link.textContent = pos !== undefined && pos <= editor.state.doc.length ? `Line ${editor.state.doc.lineAt(pos).number}` : `Line ${error.line} of the picture`
+      link.textContent =
+        pos !== undefined && pos <= editor.state.doc.length
+          ? uiText('line', { n: editor.state.doc.lineAt(pos).number })
+          : uiText('lineOfPicture', { n: error.line })
       link.addEventListener('mousedown', (event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -401,7 +412,7 @@ export class PictureWidget extends RevealWidget {
       })
       where.append(link)
     } else {
-      where.textContent = error.where === 'preamble' ? 'Preamble' : error.where === 'file' ? (error.file ?? 'File') : error.label || 'TeX'
+      where.textContent = error.where === 'preamble' ? uiText('preamble') : error.where === 'file' ? (error.file ?? uiText('file')) : error.label || 'TeX'
     }
     const message = document.createElement('span')
     message.className = 'cm-rt-picture-message'
@@ -415,9 +426,9 @@ export class PictureWidget extends RevealWidget {
       box.append(context)
     }
     const more: string[] = []
-    if (error.reason === 'timeout') more.push('TeX took too long. Large plots can be compiled to an image and \\includegraphics-ed instead.')
+    if (error.reason === 'timeout') more.push(uiText('texTimeout'))
     if (error.where === 'file' && error.file && /\.(?:csv|dat|txt|tsv|tex|tikz)$/.test(error.file)) {
-      more.push('Files the picture reads are looked for next to this document; a document on an SSH host is drawn from its text alone.')
+      more.push(uiText('filesNextToDocument'))
     }
     more.push(...error.notes)
     if (more.length) {
@@ -436,7 +447,7 @@ export class PictureWidget extends RevealWidget {
       const retry = document.createElement('button')
       retry.type = 'button'
       retry.className = 'cm-rt-picture-retry'
-      retry.textContent = 'Try again'
+      retry.textContent = uiText('tryAgain')
       const run = this.retry
       retry.addEventListener('mousedown', (event) => {
         event.preventDefault()
@@ -457,13 +468,12 @@ export class PictureWidget extends RevealWidget {
     if (!renderer?.canAllowLua()) return null
     const line = document.createElement('div')
     line.className = 'cm-rt-picture-caption'
-    line.append(document.createTextNode('Drawn with XeLaTeX. This document asks for LuaLaTeX, which runs the Lua code in it, and that code can read any file on this computer. '))
+    line.append(document.createTextNode(`${uiText('luaNotice')} `))
     const allow = document.createElement('button')
     allow.type = 'button'
     allow.className = 'cm-rt-picture-retry'
-    allow.textContent = 'Use LuaLaTeX for this document'
-    allow.title =
-      'LuaLaTeX runs the Lua code written in this document, and that code can read any file on this computer. Allow it only for documents you trust.'
+    allow.textContent = uiText('luaAllow')
+    allow.title = uiText('luaAllowTitle')
     allow.addEventListener('mousedown', (event) => {
       event.preventDefault()
       event.stopPropagation()
@@ -523,14 +533,14 @@ export class ImageWidget extends RevealWidget {
       if (!image) {
         el.classList.add('cm-rt-image-missing')
         el.classList.remove('cm-rt-image-loading')
-        name.textContent = `${this.file} (not found)`
+        name.textContent = uiText('imageNotFound', { file: this.file })
         return
       }
       el.classList.remove('cm-rt-image-loading')
       if (image.url === null) {
         // Found, but not a format the editor draws (a PDF): show where it is.
         el.classList.add('cm-rt-image-file')
-        el.title = `\\includegraphics{${this.file}}: PDF figures are not drawn in the editor`
+        el.title = uiText('pdfNotDrawn', { command: `\\includegraphics{${this.file}}` })
         name.textContent = image.path
         return
       }

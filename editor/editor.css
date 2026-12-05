@@ -4,7 +4,10 @@
 :root {
   --rt-mono-font: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   --rt-mono-size: 13px;
-  --rt-doc-font: "KaTeX_Main", "Latin Modern Roman", "Computer Modern Serif", Georgia, "Apple SD Gothic Neo", "Noto Serif CJK KR", serif;
+  /* Latin first; then serif faces for Korean, Japanese, Chinese and other scripts the system has. */
+  --rt-doc-font: "KaTeX_Main", "Latin Modern Roman", "Computer Modern Serif", Georgia, "Apple SD Gothic Neo", "Noto Serif CJK KR",
+    "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Songti SC", "Noto Serif CJK SC", "Songti TC", "Noto Serif CJK TC",
+    "Times New Roman", "Noto Serif", serif;
   --rt-doc-size: 17px;
   --rt-ui-font: var(--orca-font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   --rt-radius: var(--orca-radius, 6px);

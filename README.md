@@ -161,10 +161,36 @@ as they are. The sources are in `src/`:
 | `src/latex/preview.ts`    | Renders the whole document to HTML for the split view          |
 | `src/editor/`             | CodeMirror setup, visual decorations, commands, completions    |
 | `src/ui/`                 | Toolbar and the preview pane                                   |
+| `src/i18n/`               | The editor's text and LaTeX's names, per language              |
 
 KaTeX is © Khan Academy and contributors (MIT); its stylesheet and fonts ship in
 `editor/vendor/katex/`. CodeMirror and Lezer are © Marijn Haverbeke and contributors (MIT). The
 licenses of everything bundled in `editor/app.js` are in `THIRD_PARTY_LICENSES.txt`.
+
+## Languages
+
+The editor speaks Orca's language (`orca.locale`: matched by the full tag, then the language, with
+`zh-TW`/`zh-HK` reading as `zh-Hant`), and prints what LaTeX would for figures, tables, proofs,
+contents and the like in the *document's* language. Both come from one file per language in
+`src/i18n/`: English, 한국어, 日本語, 简体中文, 繁體中文, Español, Français, Deutsch, Русский,
+Português and Italiano. Anything a language leaves out reads in English.
+
+The document's language is the one LaTeX would use: the last language option of `babel` (with the
+class's options, or its `main=`), `\setdefaultlanguage`/`\setmainlanguage` for polyglossia, Korean
+with `kotex` or `oblivoir`, Chinese with `ctex` or the `ctexart` classes, Japanese with `jsarticle`,
+`ltjsarticle`, `bxjsarticle`, `jlreq` or `luatexja`, and English otherwise. A name the document sets
+itself, as `\renewcommand{\figurename}{Fig.}` (or `\tablename`, `\proofname`, `\abstractname`,
+`\refname`, `\bibname`, `\contentsname`), is printed as written.
+
+To add a language:
+
+1. Copy `src/i18n/en.ts` to `src/i18n/<tag>.ts` (a BCP-47 tag, such as `nl` or `pt-BR`), export it
+   as `export const nl: Translation = { ... }`, and translate what you like; a key you delete stays
+   English, and a misspelled key is a type error.
+2. Import it in `src/i18n/index.ts` and add its line to `LANGUAGES`, with the babel and polyglossia
+   names that make a document that language: `{ tag: 'nl', messages: nl, babel: ['dutch'] }`.
+
+`?locale=ko-KR` on the harness URL tries the editor in another language.
 
 ## License
 

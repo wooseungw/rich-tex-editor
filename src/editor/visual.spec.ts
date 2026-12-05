@@ -238,6 +238,24 @@ test('a tabular inside \\resizebox is drawn as a table with its box', () => {
   assert.ok(!shared.seen.some((s) => s.widget instanceof TableWidget))
 })
 
+test('a table is drawn when what shares its last line prints nothing', () => {
+  // Generated tables end their group or comment on the \end line: `\end{longtable}\endgroup`.
+  for (const tail of ['\\endgroup', '\\egroup', '\\par', '% generated', '\\endgroup % x']) {
+    const r = decorations(`|x\n\\begingroup\\small\n\\begin{longtable}{ll}\na & b \\\\\n\\end{longtable}${tail}\nAfter`)
+    const table = r.seen.find((s) => s.widget instanceof TableWidget)
+    assert.ok(table, tail)
+    assert.equal(r.doc.slice(table.from, table.to), `\\begin{longtable}{ll}\na & b \\\\\n\\end{longtable}${tail}`)
+    assert.equal((table.widget as TableWidget).source, '\\begin{longtable}{ll}\na & b \\\\\n\\end{longtable}')
+  }
+  // Each drawn table numbers its caption where the document is.
+  const two = decorations('|x\n\\begin{longtable}{l}\\caption{A}\\\\\na\n\\end{longtable}\n\\begin{longtable}{l}\\caption{B}\\\\\nb\n\\end{longtable}')
+  assert.deepEqual(two.seen.filter((s) => s.widget instanceof TableWidget).map((s) => (s.widget as TableWidget).tablesBefore), [0, 1])
+  for (const tail of ['\\endgroupx', '\\endgroup tail', '\\small']) {
+    const r = decorations(`|x\n\\begin{tabular}{l}\na\n\\end{tabular}${tail}`)
+    assert.ok(!r.seen.some((s) => s.widget instanceof TableWidget), tail)
+  }
+})
+
 test('theorems get their numbered title, proofs end with a box', () => {
   const r = decorations('|x\n\\begin{theorem}[Main]\nBody.\n\\end{theorem}\n\\begin{proof}\nEasy.\n\\end{proof}')
   const titles = r.seen.filter((s) => s.widget instanceof EnvTitleWidget).map((s) => (s.widget as EnvTitleWidget).title)

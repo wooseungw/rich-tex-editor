@@ -8,6 +8,7 @@ import {
   type TextRef
 } from './protocol'
 import { sha256Hex } from './sha256'
+import { uiText } from './i18n/index'
 import type { PictureRenderer, PictureSpec, PictureView, ShownPicture } from './editor/picture-spec'
 
 /**
@@ -154,7 +155,7 @@ export class PictureStore implements PictureRenderer {
     // Said once, under the document's first picture; the rest show as code (the toolbar says it too).
     if (this.unavailable) return { state: 'off', message: spec.slot === 0 ? this.unavailable : null }
     if (spec.snippet.length > MAX_TEXT_CHARS || head.length > MAX_TEXT_CHARS) {
-      return { state: 'off', message: 'this picture is too large to draw here' }
+      return { state: 'off', message: uiText('pictureTooLarge') }
     }
     const key = this.keyOf(spec, head)
     const previous = this.lastBySlot.get(spec.slot) ?? null
@@ -300,7 +301,7 @@ export class PictureStore implements PictureRenderer {
       const code = codeOf(err)
       if (code === 'unavailable' || code === 'unknown_method') {
         // An older worker, or none: pictures stay code.
-        this.unavailable = 'the plugin worker is not running'
+        this.unavailable = uiText('workerNotRunning')
         this.bump()
         return
       }

@@ -8,6 +8,8 @@
  * is escaped; nothing from the source reaches the output as markup. The renderer never throws and
  * every loop consumes input, so malformed documents always terminate.
  */
+import { documentTerms } from '../i18n/document'
+import { type DocTerms, fill, uiText } from '../i18n/index'
 import { extractMacros, type MacroMap } from './macros'
 import { DISPLAY_MATH_ENVS, prepareMath, type PreparedMath } from './math'
 import { needsTex, PICTURE_FILE, TEX_PICTURES } from './scan'
@@ -15,6 +17,9 @@ import { needsTex, PICTURE_FILE, TEX_PICTURES } from './scan'
 export interface PreviewOptions {
   /** Returns HTML for one formula. May throw a KaTeX ParseError; it is shown inline. */
   renderMath(tex: string, displayMode: boolean, macros: MacroMap): string
+  /** For a piece of a document drawn on its own (a table in the visual view): how many numbered
+   *  tables come before it in the document. */
+  tablesBefore?: number
 }
 export interface OutlineEntry {
   level: number
@@ -284,6 +289,25 @@ const WRAPPERS: Record<string, Wrap> = {
   mathtt: w('code', 'rt-tt')
 }
 
+const MINIPAGE_OPEN = '<div class="rt-minipage"'
+/**
+ * `\fbox{\begin{minipage}{0.9\linewidth}…}`: the frame goes on the minipage itself. Wrapped in
+ * the box's shrink-to-fit span, the minipage's percentage width would be a share of its own
+ * text's width rather than of the line, and its lines would wrap early. Null when the box holds
+ * anything besides one minipage.
+ */
+function framedMinipage(html: string, cls: string): string | null {
+  const s = html.trim()
+  if (!s.startsWith(MINIPAGE_OPEN)) return null
+  let depth = 0
+  const tags = /<(\/?)div\b[^>]*>/g
+  for (let m = tags.exec(s); m !== null; m = tags.exec(s)) {
+    depth += m[1] ? -1 : 1
+    if (depth === 0) return m.index + m[0].length === s.length ? `<div class="rt-minipage ${cls}"${s.slice(MINIPAGE_OPEN.length)}` : null
+  }
+  return null
+}
+
 const DECLARATIONS: Record<string, string> = {
   bf: 'rt-bf', bfseries: 'rt-bf', it: 'rt-it', itshape: 'rt-it', em: 'rt-em', tt: 'rt-tt', ttfamily: 'rt-tt',
   sc: 'rt-sc', scshape: 'rt-sc', sf: 'rt-sf', sffamily: 'rt-sf', rm: 'rt-rm', rmfamily: 'rt-rm',
@@ -379,12 +403,11 @@ const CITE_COMMANDS = new Set([
 ])
 const TEXT_CITES = new Set(['citeauthor', 'Citeauthor', 'citeyear', 'citetitle', 'citeurl'])
 
-const REF_NAMES: Record<string, [string, string]> = {
-  part: ['Part', 'part'], chapter: ['Chapter', 'chapter'], section: ['Section', 'section'],
-  subsection: ['Section', 'section'], subsubsection: ['Section', 'section'], paragraph: ['Paragraph', 'paragraph'],
-  subparagraph: ['Paragraph', 'paragraph'], appendix: ['Appendix', 'appendix'], figure: ['Figure', 'fig.'],
-  table: ['Table', 'table'], equation: ['Equation', 'eq.'], item: ['Item', 'item'],
-  algorithm: ['Algorithm', 'algorithm'], listing: ['Listing', 'listing'], footnote: ['Footnote', 'footnote']
+/** The term (and its `\cref` name) a reference to each kind of label prints. */
+const REF_NAMES: Record<string, keyof DocTerms['cref']> = {
+  part: 'part', chapter: 'chapter', section: 'section', subsection: 'section', subsubsection: 'section',
+  paragraph: 'paragraph', subparagraph: 'paragraph', appendix: 'appendix', figure: 'figure', table: 'table',
+  equation: 'equation', item: 'item', algorithm: 'algorithm', listing: 'listing', footnote: 'footnote'
 }
 
 const LIST_KINDS: Record<string, 'itemize' | 'enumerate' | 'description'> = {
@@ -401,7 +424,7 @@ const FLOATS: Record<string, string> = {
   SCtable: 'table', margintable: 'table', algorithm: 'algorithm', 'algorithm*': 'algorithm',
   algorithm2e: 'algorithm', listing: 'listing'
 }
-const FLOAT_NAMES: Record<string, string> = { figure: 'Figure', table: 'Table', algorithm: 'Algorithm', listing: 'Listing' }
+const FLOAT_NAMES: Record<string, 'figure' | 'table' | 'algorithm' | 'listing'> = { figure: 'figure', table: 'table', algorithm: 'algorithm', listing: 'listing' }
 
 const TABULARS = new Set([
   'tabular', 'tabular*', 'tabularx', 'tabulary', 'longtable', 'longtable*', 'array', 'supertabular',
@@ -418,14 +441,15 @@ const PICTURES = new Set([
 ])
 const QUOTES = new Set(['quote', 'quotation', 'verse'])
 
-const DEFAULT_THEOREMS: Record<string, [string, string]> = {
-  theorem: ['Theorem', 'plain'], lemma: ['Lemma', 'plain'], proposition: ['Proposition', 'plain'],
-  corollary: ['Corollary', 'plain'], conjecture: ['Conjecture', 'plain'], claim: ['Claim', 'plain'],
-  fact: ['Fact', 'plain'], definition: ['Definition', 'definition'], example: ['Example', 'definition'],
-  exercise: ['Exercise', 'definition'], problem: ['Problem', 'definition'], assumption: ['Assumption', 'definition'],
-  axiom: ['Axiom', 'definition'], hypothesis: ['Hypothesis', 'definition'], question: ['Question', 'definition'],
-  notation: ['Notation', 'definition'], remark: ['Remark', 'remark'], note: ['Note', 'remark'],
-  observation: ['Observation', 'remark']
+/** Theorem-like environments used without `\newtheorem`, named in the document's language. */
+const DEFAULT_THEOREMS: Record<string, [keyof DocTerms['theorems'], string]> = {
+  theorem: ['theorem', 'plain'], lemma: ['lemma', 'plain'], proposition: ['proposition', 'plain'],
+  corollary: ['corollary', 'plain'], conjecture: ['conjecture', 'plain'], claim: ['claim', 'plain'],
+  fact: ['fact', 'plain'], definition: ['definition', 'definition'], example: ['example', 'definition'],
+  exercise: ['exercise', 'definition'], problem: ['problem', 'definition'], assumption: ['assumption', 'definition'],
+  axiom: ['axiom', 'definition'], hypothesis: ['hypothesis', 'definition'], question: ['question', 'definition'],
+  notation: ['notation', 'definition'], remark: ['remark', 'remark'], note: ['note', 'remark'],
+  observation: ['observation', 'remark']
 }
 
 /** KaTeX lacks these; the user's own definitions win. */
@@ -545,6 +569,10 @@ class Renderer {
   private lineOverride = 0
   private readonly lineStarts: number[] = [0]
   private readonly macros: MacroMap
+  /** What the document prints for figures, proofs…, in its language. */
+  private readonly terms: DocTerms
+  /** `\figurename` and the other name commands, as the document prints them. */
+  private readonly names: Map<string, string>
   private readonly katexMacros: MacroMap
   private readonly beginAliases = new Map<string, string>()
   private readonly endAliases = new Map<string, string>()
@@ -602,10 +630,17 @@ class Renderer {
 
   constructor(source: string, private readonly opts: PreviewOptions) {
     this.expansionBudget = Math.max(200_000, source.length * 4)
+    this.floatCounters.table = opts.tablesBefore ?? 0
     this.s = source
     this.original = source
     for (let i = source.indexOf('\n'); i !== -1; i = source.indexOf('\n', i + 1)) this.lineStarts.push(i + 1)
     this.macros = extractMacros(source)
+    const t = (this.terms = documentTerms(source))
+    this.names = new Map([
+      ['figurename', t.figure], ['tablename', t.table], ['refname', t.references], ['bibname', t.bibliography],
+      ['abstractname', t.abstract], ['contentsname', t.contents], ['proofname', t.proof],
+      ['appendixname', t.appendix], ['chaptername', t.chapter], ['partname', t.part]
+    ])
     this.katexMacros = { ...COMPAT_MACROS, ...this.macros }
     for (const key of Object.keys(this.macros)) {
       const body = this.macros[key]
@@ -637,7 +672,7 @@ class Renderer {
     }
     let html = this.finish(sink)
     if (this.footnotes.length > 0) {
-      html += '<section class="rt-footnotes" aria-label="Footnotes"><ol class="rt-footnote-list">'
+      html += `<section class="rt-footnotes" aria-label="${esc(uiText('footnotes'))}"><ol class="rt-footnote-list">`
       for (const f of this.footnotes) {
         html += `<li class="rt-footnote" data-fn="${esc(f.mark)}"><span class="rt-fn-mark">${esc(f.mark)}</span> ${f.html.replace(/ data-line="\d+"/g, '')}</li>`
       }
@@ -1427,7 +1462,7 @@ class Renderer {
         this.metaCommand(name, end)
         return null
       case 'tableofcontents':
-        this.block(sink, `<nav class="rt-toc" data-line="${this.lineAt(start)}"><div class="rt-toc-title">Contents</div>${ph('T', 0)}</nav>`)
+        this.block(sink, `<nav class="rt-toc" data-line="${this.lineAt(start)}"><div class="rt-toc-title">${esc(this.terms.contents)}</div>${ph('T', 0)}</nav>`)
         return null
       case 'appendix':
         this.startAppendix()
@@ -1550,7 +1585,7 @@ class Renderer {
       this.cite(sink, name, end)
       return null
     }
-    const symbol = TEXT_SYMBOLS[name]
+    const symbol = this.names.get(name) ?? TEXT_SYMBOLS[name]
     if (symbol !== undefined) {
       this.text(sink, symbol)
       return null
@@ -1575,7 +1610,9 @@ class Renderer {
     if (wrap !== undefined) {
       this.skipSpec(wrap.skip, end)
       const html = this.inline(this.readArg(end, wrap.long))
-      this.put(sink, wrap.tag ? `<${wrap.tag}${wrap.cls ? ` class="${wrap.cls}"` : ''}>${html}</${wrap.tag}>` : html)
+      const framed = wrap.cls === 'rt-fbox' || wrap.cls === 'rt-colorbox' ? framedMinipage(html, wrap.cls) : null
+      if (framed !== null) this.put(sink, framed)
+      else this.put(sink, wrap.tag ?`<${wrap.tag}${wrap.cls ? ` class="${wrap.cls}"` : ''}>${html}</${wrap.tag}>` : html)
       return null
     }
     const decl = DECLARATIONS[name]
@@ -1869,6 +1906,11 @@ class Renderer {
     }
   }
 
+  /** A part's, chapter's or appendix's label: `Chapter 3`, `第3章`. */
+  private headingLabel(kind: 'part' | 'chapter' | 'appendix', number: string): string {
+    return fill(this.terms[`${kind}Heading`], { name: this.terms[kind], n: number })
+  }
+
   private startAppendix(): void {
     if (this.appendix) return
     this.appendix = true
@@ -1910,7 +1952,7 @@ class Renderer {
     if (number !== null) {
       head =
         level <= 0
-          ? `<span class="rt-heading-label">${level < 0 ? 'Part' : this.appendix ? 'Appendix' : 'Chapter'} ${esc(number)}</span>`
+          ? `<span class="rt-heading-label">${esc(this.headingLabel(level < 0 ? 'part' : this.appendix ? 'appendix' : 'chapter', number))}</span>`
           : `<span class="rt-secnum">${esc(number)}</span>`
     }
     const tag = HEADING_TAGS[level + 1]
@@ -1998,7 +2040,8 @@ class Renderer {
         const n = (this.floatCounters[type] ?? 0) + 1
         this.floatCounters[type] = n
         this.currentLabel = { num: String(n), kind: type }
-        label = `${FLOAT_NAMES[type] ?? type.charAt(0).toUpperCase() + type.slice(1)} ${n}:`
+        const term = FLOAT_NAMES[type]
+        label = `${fill(this.terms.numbered, { name: term ? this.terms[term] : type.charAt(0).toUpperCase() + type.slice(1), n })}:`
       }
     }
     const body = this.inline(text)
@@ -2089,15 +2132,17 @@ class Renderer {
     const file = this.raw(this.readArg(end)).trim()
     // A picture in a file of its own (`figures/plot.pgf` from matplotlib, `diagram.tikz`): drawn.
     if ((name === 'input' || name === 'include') && PICTURE_FILE.test(file)) return this.picturePlaceholder(sink, start, file, false, true)
-    this.block(sink, `<div class="rt-input" data-line="${this.lineAt(start)}"><span class="rt-input-label">Included file</span> <code>${esc(file)}</code></div>`)
+    this.block(sink, `<div class="rt-input" data-line="${this.lineAt(start)}"><span class="rt-input-label">${esc(uiText('includedFile'))}</span> <code>${esc(file)}</code></div>`)
   }
 
   private externalBibliography(sink: Sink, name: string, start: number, end: number): void {
     const opt = name === 'printbibliography' ? this.readOpt(end) : null
     const file = name === 'bibliography' ? this.raw(this.readArg(end)).trim() : ''
-    let heading = this.hasChapters ? 'Bibliography' : 'References'
+    let heading = this.hasChapters ? this.terms.bibliography : this.terms.references
     if (opt) heading = keyValues(this.raw(opt)).get('title') ?? heading
-    const note = file ? `Entries from <code>${esc(file.split(',').map((f) => (f.trim().endsWith('.bib') ? f.trim() : f.trim() + '.bib')).join(', '))}</code> are not rendered in the preview.` : 'Bibliography entries are not rendered in the preview.'
+    const note = file
+      ? uiText('bibEntriesFrom', { files: `<code>${esc(file.split(',').map((f) => (f.trim().endsWith('.bib') ? f.trim() : f.trim() + '.bib')).join(', '))}</code>` })
+      : esc(uiText('bibEntries'))
     this.block(
       sink,
       `<section class="rt-bibliography rt-bib-external" data-line="${this.lineAt(start)}"><h2 class="rt-heading rt-bib-heading">${esc(heading)}</h2><div class="rt-bib-note">${note}</div></section>`
@@ -2177,10 +2222,10 @@ class Renderer {
   private mathPicture(sink: Sink, env: string | null, body: string, start: number, display: boolean): void {
     const prepared = prepareMath({ env, body, display }, this.nextEq)
     this.addMathLabels(prepared)
-    if (!display) return this.picturePlaceholder(sink, start, 'Diagram', true, true)
+    if (!display) return this.picturePlaceholder(sink, start, uiText('diagram'), true, true)
     this.inWord = false
     const mark = this.s === this.original ? ` data-pic="${start}"` : ''
-    const pic = `<span class="rt-graphic rt-picture"${mark} data-line="${this.lineAt(start)}"><span class="rt-graphic-icon" aria-hidden="true"></span><span class="rt-graphic-name">Diagram</span></span>`
+    const pic = `<span class="rt-graphic rt-picture"${mark} data-line="${this.lineAt(start)}"><span class="rt-graphic-icon" aria-hidden="true"></span><span class="rt-graphic-name">${esc(uiText('diagram'))}</span></span>`
     this.block(sink, `<div class="rt-math-display rt-math-picture" data-line="${this.lineAt(start)}">${pic}</div>`, 'display')
   }
 
@@ -2341,7 +2386,20 @@ class Renderer {
     if (PICTURES.has(name)) {
       const found = this.findEnvEnd(name, this.pos, end, false)
       this.pos = found.next
-      const label = name === 'tikzcd' ? 'Commutative diagram' : name === 'forest' ? 'Tree' : name === 'xy' ? 'Diagram' : name.startsWith('pspicture') ? 'PSTricks picture' : name === 'picture' ? 'Picture' : TEX_PICTURES.has(name) ? 'TikZ picture' : `${name} picture`
+      const label =
+        name === 'tikzcd'
+          ? uiText('commutativeDiagram')
+          : name === 'forest'
+            ? uiText('tree')
+            : name === 'xy'
+              ? uiText('diagram')
+              : name.startsWith('pspicture')
+                ? uiText('pstricksPicture')
+                : name === 'picture'
+                  ? uiText('picture')
+                  : TEX_PICTURES.has(name)
+                    ? uiText('tikzPicture')
+                    : uiText('namedPicture', { name })
       this.picturePlaceholder(sink, start, label, false, TEX_PICTURES.has(name))
       return
     }
@@ -2359,7 +2417,7 @@ class Renderer {
       case 'flushright':
         return this.boxed(sink, name, start, end, 'div', 'rt-flushright', '', 'r')
       case 'abstract':
-        return this.boxed(sink, name, start, end, 'div', 'rt-abstract', '<div class="rt-abstract-title">Abstract</div>', null)
+        return this.boxed(sink, name, start, end, 'div', 'rt-abstract', `<div class="rt-abstract-title">${esc(this.terms.abstract)}</div>`, null)
       case 'thebibliography':
         return this.bibliography(sink, start, end)
       case 'proof':
@@ -2470,7 +2528,7 @@ class Renderer {
     let html = `<pre class="rt-verbatim" data-line="${line}"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${esc(content)}</code></pre>`
     if (caption) {
       const n = ++this.floatCounters.listing
-      html = `<figure class="rt-float rt-listing" data-line="${line}">${html}<div class="rt-caption"><span class="rt-caption-label">Listing ${n}:</span> ${this.inlineString(caption, line)}</div></figure>`
+      html = `<figure class="rt-float rt-listing" data-line="${line}">${html}<div class="rt-caption"><span class="rt-caption-label">${esc(fill(this.terms.numbered, { name: this.terms.listing, n }))}:</span> ${this.inlineString(caption, line)}</div></figure>`
     }
     this.block(sink, html)
   }
@@ -2606,7 +2664,7 @@ class Renderer {
     } finally {
       this.counting = saved
     }
-    const heading = this.hasChapters ? 'Bibliography' : 'References'
+    const heading = esc(this.hasChapters ? this.terms.bibliography : this.terms.references)
     this.block(sink, `<section class="rt-bibliography" data-line="${line}"><h2 class="rt-heading rt-bib-heading">${heading}</h2><ol class="rt-bib-list">${items.join('')}</ol></section>`)
   }
 
@@ -2664,7 +2722,7 @@ class Renderer {
     if (declared) return { def: declared, starred: starred && !this.theorems.has(name) }
     const builtin = DEFAULT_THEOREMS[base]
     if (!builtin) return null
-    const def: TheoremDef = { title: builtin[0], counter: base, numbered: true, style: builtin[1] }
+    const def: TheoremDef = { title: this.terms.theorems[builtin[0]], counter: base, numbered: true, style: builtin[1] }
     this.theorems.set(base, def)
     return { def, starred }
   }
@@ -2706,7 +2764,7 @@ class Renderer {
   private proof(sink: Sink, start: number, end: number): void {
     const note = this.readOpt(end)
     const line = this.lineAt(start)
-    const head = note ? this.uncounted(() => this.inline(note)) : 'Proof'
+    const head = note ? this.uncounted(() => this.inline(note)) : esc(this.terms.proof)
     const { sink: inner } = this.nested('proof', end, (s) => {
       s.leader = `<span class="rt-proof-head">${head}.</span> `
       s.leaderLine = line
@@ -2753,7 +2811,10 @@ class Renderer {
         const right = own ? (own.vlines[own.cols.length] ?? 0) > 0 : (spec.vlines[col + span] ?? 0) > 0
         const cline = row.clines.some(([a, b]) => a <= col + 1 && b >= col + span)
         const c = `rt-al-${align}${column?.wrap ? ' rt-wrap' : ''}${left ? ' rt-vl' : ''}${right ? ' rt-vr' : ''}${cline ? ' rt-cl' : ''}`
-        cells += `<td class="${c}"${span > 1 ? ` colspan="${span}"` : ''}${width ? ` style="width:${width}"` : ''}>${cell.html}</td>`
+        // An absolute width is the minimum too: a table wider than the page scrolls, and a browser
+        // would otherwise squeeze a paragraph column to its longest word to make room for the rest.
+        const style = width ? (width.endsWith('%') ? `width:${width}` : `width:${width};min-width:${width}`) : ''
+        cells += `<td class="${c}"${span > 1 ? ` colspan="${span}"` : ''}${style ? ` style="${style}"` : ''}>${cell.html}</td>`
         col += span
       }
       for (; col < spec.cols.length; col++) {
@@ -2875,13 +2936,17 @@ class Renderer {
           clines = []
         } else if (word === 'caption' && longtable) {
           hadCaption = true
-          this.star(first.e)
+          const starred = this.star(first.e)
           this.readOpt(first.e)
           const text = this.readArg(first.e)
           if (!caption.html) {
-            const n = ++this.floatCounters.table
-            this.currentLabel = { num: String(n), kind: 'table' }
-            caption.html = `<div class="rt-caption" data-line="${this.lineAt(p)}"><span class="rt-caption-label">Table ${n}:</span> ${this.inline(text)}</div>`
+            let label = ''
+            if (!starred) {
+              const n = ++this.floatCounters.table
+              this.currentLabel = { num: String(n), kind: 'table' }
+              label = `<span class="rt-caption-label">${esc(fill(this.terms.numbered, { name: this.terms.table, n }))}:</span> `
+            }
+            caption.html = `<div class="rt-caption" data-line="${this.lineAt(p)}">${label}${this.inline(text)}</div>`
           }
         } else if (word === 'label') {
           const key = this.raw(this.readArg(first.e)).trim()
@@ -3013,12 +3078,12 @@ class Renderer {
       case 'Vref':
       case 'labelcref': {
         if (kind === 'labelcref' || kind === 'vref') return { text: num, info }
-        const names = REF_NAMES[info.kind]
+        const term = REF_NAMES[info.kind]
         const lower = kind === 'cref'
-        let name = info.name ?? (names ? names[0] : '')
-        if (lower) name = names ? names[1] : name.toLowerCase()
+        let name = info.name ?? (term ? this.terms[term] : '')
+        if (lower) name = term ? this.terms.cref[term] : name.toLowerCase()
         const n = info.kind === 'equation' && kind !== 'autoref' && kind !== 'Autoref' ? `(${num})` : num
-        return { text: name ? `${name} ${n}` : n, info }
+        return { text: name ? fill(this.terms.numbered, { name, n }) : n, info }
       }
       default:
         return { text: num, info }
@@ -3074,7 +3139,7 @@ class Renderer {
       const out = this.opts.renderMath(this.mathRefs(m.tex), m.display, this.katexMacros)
       html = typeof out === 'string' ? out : ''
     } catch (error) {
-      let message = 'Invalid formula'
+      let message = uiText('invalidFormula')
       try {
         message = error instanceof Error ? error.message : String(error)
       } catch {
@@ -3204,14 +3269,14 @@ export function renderPreview(source: string, options: PreviewOptions): PreviewR
   try {
     return new Renderer(src, options).run()
   } catch (error) {
-    let message = 'Unexpected error'
+    let message = uiText('unexpectedError')
     try {
       message = error instanceof Error ? error.message : String(error)
     } catch {
       // keep the generic message
     }
     return {
-      html: `<div class="rt-preview-error" data-line="1">Preview failed: ${esc(message)}</div><pre class="rt-verbatim" data-line="1"><code>${esc(src)}</code></pre>`,
+      html: `<div class="rt-preview-error" data-line="1">${esc(uiText('previewFailed', { message }))}</div><pre class="rt-verbatim" data-line="1"><code>${esc(src)}</code></pre>`,
       outline: [],
       wordCount: 0
     }

@@ -21,6 +21,7 @@ import { insertDisplayMath, insertInlineMath, insertLink, toggleFormat } from '.
 import { latexCompletionSources } from './completions'
 import { crlfOf, outsideChanges } from './outside'
 import { boundaryMarkers, focusTracking, visualMode } from './visual'
+import { uiText } from '../i18n/index'
 
 export type Mode = 'visual' | 'split'
 
@@ -150,8 +151,8 @@ export function createEditor(options: EditorOptions): EditorView {
         autocompletion({ override: latexCompletionSources, icons: false, activateOnTypingDelay: 60 }),
         search({ top: true }),
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'LaTeX document' }),
-        placeholder('Start writing LaTeX…'),
+        EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off', 'aria-label': uiText('editorLabel') }),
+        placeholder(uiText('placeholder')),
         formattingKeymap,
         keymap.of([
           ...closeBracketsKeymap,

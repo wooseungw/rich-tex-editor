@@ -10,6 +10,7 @@ import {
   StateField,
   type Text
 } from '@codemirror/state'
+import { type DocTerms, fill } from '../i18n/index'
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view'
 import type { Construct, EnvConstruct, FormatConstruct, HeadingConstruct, RefConstruct } from '../latex/scan'
 import { plainText, todayText } from '../latex/scan'
@@ -112,14 +113,25 @@ function ownsLines(doc: Text, from: number, to: number): boolean {
   return doc.sliceString(first.from, from).trim() === '' && doc.sliceString(to, last.to).trim() === ''
 }
 
-const REF_KIND_NAMES: Record<string, string> = {
-  section: 'Section',
-  figure: 'Figure',
-  table: 'Table',
-  equation: 'Equation',
-  item: 'Item',
-  theorem: 'Theorem',
-  other: ''
+/** What may follow a table's `\end{…}` on its line and print nothing, as in a generated
+ *  `\end{longtable}\endgroup`. */
+const SILENT_TAIL = /^(?:\s|\\(?:endgroup|egroup|par)(?![A-Za-z@])|%.*)*$/
+
+/** Whether a table owns its lines: apart from whitespace, and anything after it that prints nothing. */
+function tableOwnsLines(doc: Text, from: number, to: number): boolean {
+  const first = doc.lineAt(from)
+  return doc.sliceString(first.from, from).trim() === '' && SILENT_TAIL.test(doc.sliceString(to, doc.lineAt(to).to))
+}
+
+/** The term a reference to each kind of label prints. */
+const REF_KIND_NAMES: Record<string, (terms: DocTerms) => string> = {
+  section: (t) => t.section,
+  figure: (t) => t.figure,
+  table: (t) => t.table,
+  equation: (t) => t.equation,
+  item: (t) => t.item,
+  theorem: (t) => t.theorems.theorem,
+  other: () => ''
 }
 
 function refChip(c: RefConstruct, a: Analysis): { text: string; className: string; title: string } {
@@ -151,9 +163,12 @@ function refChip(c: RefConstruct, a: Analysis): { text: string; className: strin
       let text = number
       if (c.cmd === 'eqref') text = `(${number})`
       else if (c.cmd === 'autoref' || c.cmd === 'Autoref' || c.cmd === 'cref' || c.cmd === 'Cref') {
-        const kind = target ? REF_KIND_NAMES[target.kind] : ''
-        const name = c.cmd === 'cref' ? kind.toLowerCase() : kind
-        text = target?.kind === 'equation' ? `${name} (${number})` : `${name} ${number}`.trim()
+        const terms = a.scan.terms
+        const kind = target ? (REF_KIND_NAMES[target.kind]?.(terms) ?? '') : ''
+        // Lowercase `\cref` names are an English habit.
+        const name = c.cmd === 'cref' && terms.language === 'en' ? kind.toLowerCase() : kind
+        const n = target?.kind === 'equation' ? `(${number})` : number
+        text = name ? fill(terms.numbered, { name, n }) : n
       } else if (c.cmd === 'pageref') text = `p. ${number}`
       else if (c.cmd === 'nameref') text = key
       return {
@@ -407,13 +422,13 @@ function decorate(
       foldables.push({ from: c.from, to: c.to })
       return -1
     case 'table': {
-      if (!ownsLines(doc, c.from, c.to)) return -1
+      if (!tableOwnsLines(doc, c.from, c.to)) return -1
       const from = doc.lineAt(c.from).from
       const to = doc.lineAt(c.to).to
       if (reveal.inside(from, to)) return -1
       const s = a.scan
       const preamble = s.documentStart !== null ? doc.sliceString(0, s.documentStart) : ''
-      const widget = new TableWidget(doc.sliceString(c.from, c.to), preamble, c.from - from + 7)
+      const widget = new TableWidget(doc.sliceString(c.from, c.to), preamble, c.from - from + 7, c.tablesBefore)
       sink.replace(Decoration.replace({ widget, block: true }), from, to)
       return to
     }
@@ -642,11 +657,11 @@ function decorateEnvironment(
     return
   }
   if (c.begin && c.name === 'abstract') {
-    titled('Abstract', null, 'cm-rt-envtitle', 'cm-rt-envtitle-line')
+    titled(a.scan.terms.abstract, null, 'cm-rt-envtitle', 'cm-rt-envtitle-line')
     return
   }
   if (c.begin && c.name === 'thebibliography') {
-    titled('References', null, 'cm-rt-envtitle-refs', 'cm-rt-heading cm-rt-section')
+    titled(a.scan.terms.references, null, 'cm-rt-envtitle-refs', 'cm-rt-heading cm-rt-section')
     return
   }
   if (FOLDED_ENVIRONMENTS.has(c.name) || (!c.begin && blockNames.has(c.name))) {

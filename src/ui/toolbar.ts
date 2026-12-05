@@ -14,6 +14,7 @@ import {
   toggleFormat
 } from '../editor/commands'
 import { type Mode, redo, undo } from '../editor/setup'
+import { type UiKey, uiPlural, uiText } from '../i18n/index'
 import { icon } from './icons'
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -38,21 +39,21 @@ interface FormatButton {
   cmd: string
 }
 
-const HEADINGS: Array<[string, string]> = [
-  ['', 'Text'],
-  ['part', 'Part'],
-  ['chapter', 'Chapter'],
-  ['section', 'Section'],
-  ['subsection', 'Subsection'],
-  ['subsubsection', 'Subsubsection'],
-  ['paragraph', 'Paragraph']
+const HEADINGS: Array<[string, UiKey]> = [
+  ['', 'styleText'],
+  ['part', 'stylePart'],
+  ['chapter', 'styleChapter'],
+  ['section', 'styleSection'],
+  ['subsection', 'styleSubsection'],
+  ['subsubsection', 'styleSubsubsection'],
+  ['paragraph', 'styleParagraph']
 ]
 
-const INSERTS: Array<{ label: string; run: (view: EditorView) => boolean }> = [
-  { label: 'Numbered equation', run: (v) => insertBlock(v, '\\begin{equation}\n  #{selection}\n  \\label{eq:#{key}}\n\\end{equation}') },
-  { label: 'Aligned equations', run: (v) => insertBlock(v, '\\begin{align}\n  #{a} &= #{b} \\\\\n  #{c} &= #{d}\n\\end{align}') },
+const INSERTS: Array<{ label: UiKey; run: (view: EditorView) => boolean }> = [
+  { label: 'insertEquation', run: (v) => insertBlock(v, '\\begin{equation}\n  #{selection}\n  \\label{eq:#{key}}\n\\end{equation}') },
+  { label: 'insertAlign', run: (v) => insertBlock(v, '\\begin{align}\n  #{a} &= #{b} \\\\\n  #{c} &= #{d}\n\\end{align}') },
   {
-    label: 'Figure',
+    label: 'insertFigure',
     run: (v) =>
       insertBlock(
         v,
@@ -60,21 +61,21 @@ const INSERTS: Array<{ label: string; run: (view: EditorView) => boolean }> = [
       )
   },
   {
-    label: 'Table',
+    label: 'insertTable',
     run: (v) =>
       insertBlock(
         v,
         '\\begin{table}[htbp]\n  \\centering\n  \\caption{#{caption}}\n  \\label{tab:#{key}}\n  \\begin{tabular}{lcr}\n    \\hline\n    #{a} & #{b} & #{c} \\\\\n    \\hline\n  \\end{tabular}\n\\end{table}'
       )
   },
-  { label: 'Theorem', run: (v) => insertBlock(v, '\\begin{theorem}\n  #{selection}\n\\end{theorem}') },
-  { label: 'Proof', run: (v) => insertBlock(v, '\\begin{proof}\n  #{selection}\n\\end{proof}') },
-  { label: 'Quote', run: (v) => insertBlock(v, '\\begin{quote}\n  #{selection}\n\\end{quote}') },
-  { label: 'Code listing', run: (v) => insertBlock(v, '\\begin{verbatim}\n#{selection}\n\\end{verbatim}') },
-  { label: 'Footnote', run: (v) => insertSnippet(v, '\\footnote{#{}}') },
-  { label: 'Citation', run: (v) => insertSnippet(v, '\\cite{#{key}}') },
-  { label: 'Cross-reference', run: (v) => insertSnippet(v, '\\ref{#{key}}') },
-  { label: 'Label', run: (v) => insertSnippet(v, '\\label{#{key}}') }
+  { label: 'insertTheorem', run: (v) => insertBlock(v, '\\begin{theorem}\n  #{selection}\n\\end{theorem}') },
+  { label: 'insertProof', run: (v) => insertBlock(v, '\\begin{proof}\n  #{selection}\n\\end{proof}') },
+  { label: 'insertQuote', run: (v) => insertBlock(v, '\\begin{quote}\n  #{selection}\n\\end{quote}') },
+  { label: 'insertCode', run: (v) => insertBlock(v, '\\begin{verbatim}\n#{selection}\n\\end{verbatim}') },
+  { label: 'insertFootnote', run: (v) => insertSnippet(v, '\\footnote{#{}}') },
+  { label: 'insertCitation', run: (v) => insertSnippet(v, '\\cite{#{key}}') },
+  { label: 'insertCrossReference', run: (v) => insertSnippet(v, '\\ref{#{key}}') },
+  { label: 'insertLabel', run: (v) => insertSnippet(v, '\\label{#{key}}') }
 ]
 
 const SYMBOLS: Array<[string, string]> = [
@@ -125,7 +126,7 @@ export class Toolbar {
     this.el = document.createElement('div')
     this.el.className = 'rt-toolbar'
     this.el.setAttribute('role', 'toolbar')
-    this.el.setAttribute('aria-label', 'Formatting')
+    this.el.setAttribute('aria-label', uiText('toolbar'))
     // Keep the editor's selection when pressing toolbar buttons.
     this.el.addEventListener('mousedown', (e) => {
       if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
@@ -134,13 +135,14 @@ export class Toolbar {
     const modes = document.createElement('div')
     modes.className = 'rt-segmented'
     modes.setAttribute('role', 'radiogroup')
-    modes.setAttribute('aria-label', 'View')
+    modes.setAttribute('aria-label', uiText('view'))
     for (const [mode, label, title] of [
-      ['visual', 'Visual', 'Visual: rendered as you type'],
-      ['split', 'Split', 'Split: source beside a live preview']
+      ['visual', uiText('visual'), uiText('visualTitle')],
+      ['split', uiText('split'), uiText('splitTitle')]
     ] as const) {
       const b = button(label, title)
-      b.innerHTML = `${icon(mode)}<span>${label}</span>`
+      b.innerHTML = `${icon(mode)}<span></span>`
+      b.lastElementChild!.textContent = label
       b.classList.add('rt-seg')
       b.setAttribute('role', 'radio')
       b.addEventListener('click', () => this.host.setMode(mode))
@@ -148,14 +150,14 @@ export class Toolbar {
       modes.append(b)
     }
 
-    this.undoBtn = this.action(button('Undo', `Undo (${mod}Z)`, 'undo'), (v) => undo(v))
-    this.redoBtn = this.action(button('Redo', `Redo (${isMac ? '⇧⌘Z' : 'Ctrl+Y'})`, 'redo'), (v) => redo(v))
+    this.undoBtn = this.action(button('', uiText('undo', { keys: `${mod}Z` }), 'undo'), (v) => undo(v))
+    this.redoBtn = this.action(button('', uiText('redo', { keys: isMac ? '⇧⌘Z' : 'Ctrl+Y' }), 'redo'), (v) => redo(v))
 
     this.heading = document.createElement('select')
     this.heading.className = 'rt-select'
-    this.heading.title = 'Paragraph style'
-    this.heading.setAttribute('aria-label', 'Paragraph style')
-    for (const [value, label] of HEADINGS) this.heading.add(new Option(label, value))
+    this.heading.title = uiText('paragraphStyle')
+    this.heading.setAttribute('aria-label', uiText('paragraphStyle'))
+    for (const [value, label] of HEADINGS) this.heading.add(new Option(uiText(label), value))
     this.heading.addEventListener('change', () => {
       const view = this.host.getView()
       setHeading(this.heading.value || null)(view)
@@ -170,17 +172,17 @@ export class Toolbar {
       return el
     }
 
-    const inlineMath = this.action(button('$x$', `Inline math (${mod}M)`), insertInlineMath)
+    const inlineMath = this.action(button('$x$', uiText('inlineMath', { keys: `${mod}M` })), insertInlineMath)
     inlineMath.classList.add('rt-btn-text')
-    const displayMath = this.action(button('', `Display math (${isMac ? '⇧⌘M' : 'Ctrl+Shift+M'})`, 'sigma'), insertDisplayMath)
+    const displayMath = this.action(button('', uiText('displayMath', { keys: isMac ? '⇧⌘M' : 'Ctrl+Shift+M' }), 'sigma'), insertDisplayMath)
 
     const insert = document.createElement('select')
     insert.className = 'rt-select rt-select-insert'
-    insert.title = 'Insert'
-    insert.setAttribute('aria-label', 'Insert')
-    insert.add(new Option('Insert…', ''))
-    insert.add(new Option('Image…', 'image'))
-    INSERTS.forEach((item, i) => insert.add(new Option(item.label, String(i))))
+    insert.title = uiText('insert')
+    insert.setAttribute('aria-label', uiText('insert'))
+    insert.add(new Option(uiText('insertMenu'), ''))
+    insert.add(new Option(uiText('insertImage'), 'image'))
+    INSERTS.forEach((item, i) => insert.add(new Option(uiText(item.label), String(i))))
     insert.addEventListener('change', () => {
       const value = insert.value
       insert.value = ''
@@ -193,30 +195,30 @@ export class Toolbar {
     })
     this.editing.push(insert)
 
-    const symbolBtn = button('', 'Symbols', 'omega')
+    const symbolBtn = button('', uiText('symbols'), 'omega')
     this.editing.push(symbolBtn)
-    this.symbols = this.buildSymbols()
+    this.symbols = this.buildSymbols(symbolBtn)
     symbolBtn.addEventListener('click', () => this.toggleSymbols(symbolBtn))
 
-    const find = button('', `Find and replace (${mod}F)`, 'search')
+    const find = button('', uiText('find', { keys: `${mod}F` }), 'search')
     find.addEventListener('click', () => {
       const view = this.host.getView()
       openSearchPanel(view)
     })
 
-    this.boundaryBtn = button('', 'Show where environments begin and end', 'braces')
+    this.boundaryBtn = button('', uiText('boundaries'), 'braces')
     this.boundaryBtn.addEventListener('click', () => {
       this.host.setBoundaries(!this.host.getBoundaries())
       this.update(this.host.getView())
     })
 
-    this.picturesBtn = button('', 'Draw TikZ and other pictures with your TeX', 'shapes')
+    this.picturesBtn = button('', uiText('picturesOff'), 'shapes')
     this.picturesBtn.addEventListener('click', () => {
       this.host.setPictures(!this.host.getPictures().on)
       this.update(this.host.getView())
     })
 
-    const exportBtn = button('', 'Export as HTML', 'download')
+    const exportBtn = button('', uiText('exportHtml'), 'download')
     exportBtn.addEventListener('click', () => this.host.exportHtml())
 
     this.words = document.createElement('span')
@@ -231,16 +233,16 @@ export class Toolbar {
       group(this.undoBtn, this.redoBtn),
       group(this.heading),
       group(
-        fmt('textbf', `Bold (${mod}B)`, 'bold'),
-        fmt('textit', `Italic (${mod}I)`, 'italic'),
-        fmt('underline', `Underline (${mod}U)`, 'underline'),
-        fmt('texttt', 'Monospace', 'code')
+        fmt('textbf', uiText('bold', { keys: `${mod}B` }), 'bold'),
+        fmt('textit', uiText('italic', { keys: `${mod}I` }), 'italic'),
+        fmt('underline', uiText('underline', { keys: `${mod}U` }), 'underline'),
+        fmt('texttt', uiText('monospace'), 'code')
       ),
       group(inlineMath, displayMath),
       group(
-        this.action(button('', 'Bulleted list', 'list'), (v) => insertList(v, 'itemize')),
-        this.action(button('', 'Numbered list', 'listOrdered'), (v) => insertList(v, 'enumerate')),
-        this.action(button('', `Link (${mod}K)`, 'link'), insertLink),
+        this.action(button('', uiText('bulletedList'), 'list'), (v) => insertList(v, 'itemize')),
+        this.action(button('', uiText('numberedList'), 'listOrdered'), (v) => insertList(v, 'enumerate')),
+        this.action(button('', uiText('link', { keys: `${mod}K` }), 'link'), insertLink),
         symbolBtn
       ),
       group(insert),
@@ -261,12 +263,12 @@ export class Toolbar {
     return el
   }
 
-  private buildSymbols(): HTMLElement {
+  private buildSymbols(anchor: HTMLElement): HTMLElement {
     const panel = document.createElement('div')
     panel.className = 'rt-symbols'
     panel.hidden = true
     panel.setAttribute('role', 'dialog')
-    panel.setAttribute('aria-label', 'Symbols')
+    panel.setAttribute('aria-label', uiText('symbols'))
     for (const [tex, glyph] of SYMBOLS) {
       const b = button(glyph, tex)
       b.classList.add('rt-symbol')
@@ -277,7 +279,7 @@ export class Toolbar {
       panel.append(b)
     }
     document.addEventListener('mousedown', (e) => {
-      if (!panel.hidden && e.target instanceof Node && !panel.contains(e.target) && !(e.target instanceof Element && e.target.closest('[aria-label="Symbols"]'))) {
+      if (!panel.hidden && e.target instanceof Node && !panel.contains(e.target) && !anchor.contains(e.target)) {
         panel.hidden = true
       }
     })
@@ -336,7 +338,7 @@ export class Toolbar {
   }
 
   setWords(count: number | null): void {
-    this.wordText = count === null ? '' : `${count.toLocaleString()} ${count === 1 ? 'word' : 'words'}`
+    this.wordText = count === null ? '' : uiPlural('words', count, { n: count.toLocaleString() })
     this.renderWords()
   }
 
@@ -351,10 +353,10 @@ export class Toolbar {
     this.picturesBtn.classList.toggle('rt-active', pictures.on && !pictures.problem)
     this.picturesBtn.setAttribute('aria-pressed', String(pictures.on))
     this.picturesBtn.title = pictures.problem
-      ? `Pictures are shown as code: ${pictures.problem}`
+      ? uiText('picturesProblem', { problem: pictures.problem })
       : pictures.on
-        ? 'Drawing TikZ and other pictures with your TeX (click to show their code)'
-        : 'Draw TikZ and other pictures with your TeX'
+        ? uiText('picturesOn')
+        : uiText('picturesOff')
     for (const [m, b] of this.modeButtons) {
       b.setAttribute('aria-checked', String(m === mode))
       b.classList.toggle('rt-active', m === mode)

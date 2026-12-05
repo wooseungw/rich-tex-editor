@@ -8,6 +8,8 @@
  * All offsets are UTF-16 indexes into the scanned text.
  */
 
+import { documentTerms } from '../i18n/document'
+import { type DocTerms, fill } from '../i18n/index'
 import { matchBraces } from './macros'
 
 export type FormatStyle =
@@ -127,6 +129,8 @@ export interface PictureConstruct extends Span {
 export interface TableConstruct extends Span {
   kind: 'table'
   env: string
+  /** Numbered tables before this one, so a longtable drawn on its own numbers its caption. */
+  tablesBefore: number
 }
 /** `\centering`, `\vspace{..}` and friends: page layout with nothing to show in the editor. */
 export interface LayoutConstruct extends Span {
@@ -195,6 +199,8 @@ export interface ScanResult {
   /** Folders from `\graphicspath{{a/}{b/}}`, as written. */
   graphicsPath: string[]
   blocks: BlockRange[]
+  /** What the document prints for figures, proofs…, in its language. */
+  terms: DocTerms
 }
 
 export const HEADING_LEVELS: Readonly<Record<string, number>> = {
@@ -456,19 +462,20 @@ interface TheoremKind {
   numbered: boolean
 }
 
-const DEFAULT_THEOREMS: Readonly<Record<string, [string, BlockStyle]>> = {
-  theorem: ['Theorem', 'plain'],
-  lemma: ['Lemma', 'plain'],
-  proposition: ['Proposition', 'plain'],
-  corollary: ['Corollary', 'plain'],
-  conjecture: ['Conjecture', 'plain'],
-  claim: ['Claim', 'plain'],
-  definition: ['Definition', 'definition'],
-  example: ['Example', 'definition'],
-  exercise: ['Exercise', 'definition'],
-  problem: ['Problem', 'definition'],
-  remark: ['Remark', 'remark'],
-  note: ['Note', 'remark']
+/** Theorem-like environments used without `\newtheorem`: the term naming each, and its style. */
+const DEFAULT_THEOREMS: Readonly<Record<string, [keyof DocTerms['theorems'], BlockStyle]>> = {
+  theorem: ['theorem', 'plain'],
+  lemma: ['lemma', 'plain'],
+  proposition: ['proposition', 'plain'],
+  corollary: ['corollary', 'plain'],
+  conjecture: ['conjecture', 'plain'],
+  claim: ['claim', 'plain'],
+  definition: ['definition', 'definition'],
+  example: ['example', 'definition'],
+  exercise: ['exercise', 'definition'],
+  problem: ['problem', 'definition'],
+  remark: ['remark', 'remark'],
+  note: ['note', 'remark']
 }
 const FLOAT_KIND: Readonly<Record<string, 'figure' | 'table'>> = {
   figure: 'figure',
@@ -477,7 +484,9 @@ const FLOAT_KIND: Readonly<Record<string, 'figure' | 'table'>> = {
   subfigure: 'figure',
   table: 'table',
   'table*': 'table',
-  wraptable: 'table'
+  wraptable: 'table',
+  longtable: 'table',
+  'longtable*': 'table'
 }
 
 const isLetter = (c: string | undefined) =>
@@ -558,6 +567,8 @@ interface Frame {
   /** For lists: their depth and how many items so far. */
   depth: number
   index: number
+  /** A longtable whose caption has been numbered. */
+  captioned?: boolean
 }
 
 interface Group {
@@ -591,6 +602,8 @@ class Scanner {
   private appendix = false
   private counters = { part: 0, chapter: 0, section: 0, subsection: 0, subsubsection: 0 }
   private floats = { figure: 0, table: 0 }
+  /** Numbered tables so far, never reset by a chapter: how the preview renderer numbers them. */
+  private tablesSoFar = 0
   private footnotes = 0
   private lastTarget: LabelTarget | null = null
 
@@ -601,7 +614,10 @@ class Scanner {
   /** The last search for each literal: where it started and what it found. */
   private readonly searches = new Map<string, { from: number; found: number }>()
 
+  readonly terms: DocTerms
+
   constructor(private readonly text: string) {
+    this.terms = documentTerms(text)
     this.hasChapters = /^[^%\n]*\\chapter\*?\s*[[{]/m.test(text)
     this.closer = matchBraces(text)
     this.parBefore = new Int32Array(text.length + 1)
@@ -797,9 +813,16 @@ class Scanner {
     return this.openLists[this.openLists.length - 1] ?? null
   }
 
-  private nearestFloat(): 'figure' | 'table' | null {
+  /** The float a caption here numbers. A longtable is numbered once: captions repeated on its
+   *  continued pages (`\caption[]{…}` in `\endhead`) share its number. */
+  private captionedFloat(): 'figure' | 'table' | null {
     const frame = this.openFloats[this.openFloats.length - 1]
-    return frame ? FLOAT_KIND[frame.name] : null
+    if (!frame) return null
+    if (frame.name.startsWith('longtable')) {
+      if (frame.captioned) return null
+      frame.captioned = true
+    }
+    return FLOAT_KIND[frame.name]
   }
 
   private openFrame(frame: Frame): void {
@@ -1007,13 +1030,14 @@ class Scanner {
         this.footnotes++
         construct.prefix = String(this.footnotes)
       } else if (style === 'caption') {
-        const kind = this.nearestFloat()
+        const kind = this.captionedFloat()
         if (kind) {
           this.floats[kind]++
+          if (kind === 'table') this.tablesSoFar++
           const number = this.hasChapters && this.counters.chapter > 0
             ? `${this.counters.chapter}.${this.floats[kind]}`
             : String(this.floats[kind])
-          construct.prefix = `${kind === 'figure' ? 'Figure' : 'Table'} ${number}`
+          construct.prefix = fill(this.terms.numbered, { name: kind === 'figure' ? this.terms.figure : this.terms.table, n: number })
           this.lastTarget = { number, kind }
         }
       }
@@ -1282,12 +1306,12 @@ class Scanner {
     const base = name.replace(/\*$/, '')
     const fallback = DEFAULT_THEOREMS[base]
     if (!fallback) return null
-    return { title: fallback[0], style: fallback[1], counter: base, within: null, numbered: !name.endsWith('*') }
+    return { title: this.terms.theorems[fallback[0]], style: fallback[1], counter: base, within: null, numbered: !name.endsWith('*') }
   }
 
   /** `Theorem 2`, `Lemma 1.3`, `Proof`; null for other environments. */
   private theoremHeading(name: string): string | null {
-    if (name === 'proof') return 'Proof'
+    if (name === 'proof') return this.terms.proof
     const kind = this.theoremKind(name)
     if (!kind) return null
     if (!kind.numbered) return kind.title
@@ -1382,7 +1406,7 @@ class Scanner {
       const close = this.findMatchingEnd(name, arg.to, end)
       if (close >= 0) {
         const box = scalingBoxAround(text, at, close)
-        this.constructs.push({ kind: 'table', from: box?.from ?? at, to: box?.to ?? close, env: name })
+        this.constructs.push({ kind: 'table', from: box?.from ?? at, to: box?.to ?? close, env: name, tablesBefore: this.tablesSoFar })
       }
     }
 
@@ -1448,6 +1472,7 @@ export function scan(text: string): ScanResult {
     author: scanner.author,
     date: scanner.date,
     graphicsPath: scanner.graphicsPath,
+    terms: scanner.terms,
     blocks: scanner.blocks.sort((a, b) => a.from - b.from)
   }
 }

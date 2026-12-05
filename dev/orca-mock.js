@@ -1,7 +1,7 @@
 // A stand-in for the `orca` global Orca's frame shell provides, for dev/harness.html.
 // Query: file=<path from dev/>, theme=light|dark, mode=visual|split, readonly,
 //        tex=<port of dev/tex-server.mjs>&token=<the token it prints> to draw TikZ with this
-//        computer's TeX
+//        computer's TeX, locale=<BCP-47 tag, e.g. ko-KR> for Orca's language (default en-US)
 ;(() => {
   const params = new URLSearchParams(location.search)
   const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
@@ -38,7 +38,7 @@
 
   window.orca = {
     api: { major: 1, minor: 10 },
-    locale: 'en-US',
+    locale: params.get('locale') || 'en-US',
     host: {
       has: (method) => method === 'editor.readTypography',
       call: async (method) => {
