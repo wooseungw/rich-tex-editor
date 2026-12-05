@@ -9,6 +9,7 @@ import * as path from 'node:path'
 import {
   assemble,
   defaultPreamble,
+  impliedPackages,
   NO_EDITS,
   preparePreamble,
   reducedPreamble,
@@ -20,6 +21,7 @@ import {
 import { loadedPackages, type EngineChoice } from './engine'
 import { parseLog, recordedInputs, type TexError } from './log'
 import { finishSvg, type Drawn } from './svg'
+import { scriptFiles, scriptSetup, type ScriptSetup } from './scripts'
 import { capture, pdfConverter, plansFor, type Plan, type Toolchain } from './toolchain'
 
 /** A file the picture read (a data table, an \input), to redraw it when the file changes. */
@@ -72,8 +74,8 @@ export type CompileResult =
       deps: Dependency[]
     }
 
-const MAX_ATTEMPTS = 8
-/** Preamble statements set aside before the reduced preamble is tried instead. */
+const MAX_ATTEMPTS = 12
+/** Preamble drop rounds before the reduced preamble is tried instead. */
 const MAX_PREAMBLE_DROPS = 3
 const MAX_SVG_BYTES = 8 * 1024 * 1024
 const MAX_LOG_BYTES = 4 * 1024 * 1024
@@ -179,6 +181,31 @@ export function placeError(error: TexError, assembly: Assembly, afterBegin: bool
   if (line >= snippetFirst + snippetCount && line <= snippetFirst + snippetCount + 2) return { where: 'picture', line: snippetCount }
   if (line >= preambleFirst && line < preambleFirst + preambleCount) return { where: 'preamble', line: line - preambleFirst + 1 }
   return { where: 'other' }
+}
+
+/** Script support files (fonts, packages) found per installation: asked once. */
+const scriptFilesFound = new Map<string, Promise<Set<string>>>()
+
+/** The preamble lines and engine for the writing systems in `text` (scripts.ts). */
+async function scripts(tools: Toolchain, text: string, env: NodeJS.ProcessEnv): Promise<ScriptSetup> {
+  if (!/[^\u0000-\u024f\u2000-\u2bff]/.test(text)) return { engine: 'pdflatex', lines: [], names: [] }
+  const key = tools.bin.kpsewhich ?? ''
+  let found = scriptFilesFound.get(key)
+  if (!found) {
+    found = (async () => {
+      const names = scriptFiles()
+      const out = tools.bin.kpsewhich ? ((await capture(tools.bin.kpsewhich, names, 8000, env)) ?? '') : ''
+      const set = new Set<string>()
+      for (const line of out.split(/\r?\n/)) {
+        const base = line.trim().replace(/^.*[\\/]/, '')
+        if (base) set.add(base)
+      }
+      return set
+    })()
+    scriptFilesFound.set(key, found)
+  }
+  const set = await found
+  return scriptSetup(text, (file) => set.has(file))
 }
 
 /** Which packages kpsewhich finds, of those named. */
@@ -310,7 +337,7 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
     file: null,
     context: '',
     label: plans[0]?.label ?? input.engine.engine,
-    notes,
+    notes: notes.map((n) => n.replace(/: drew with /, ': tried ')),
     deps: [],
     ...extra
   })
@@ -329,10 +356,20 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'rich-tex-picture-'))
   try {
     let planIndex = 0
-    let preamble = input.preamble.trim() ? input.preamble : defaultPreamble(input.snippet)
-    if (!input.preamble.trim()) notes.push('no preamble: drew with TikZ and common libraries')
-    let reduced = false
+    let preamble = input.preamble
+    if (!input.preamble.trim()) {
+      // No preamble to go by: TikZ, common libraries, and what the picture's writing needs.
+      const setup = await scripts(tools, input.snippet, process.env)
+      preamble = defaultPreamble(input.snippet, setup.lines)
+      if (setup.engine === 'xelatex' && input.engine.engine !== 'xelatex') {
+        const xe = plansFor('xelatex', tools, needsPostScript(input.snippet))
+        if (xe.length) plans = xe
+      }
+      notes.push(`no preamble: drew with TikZ and common libraries${setup.names.length ? ` (${setup.names.join(', ')})` : ''}`)
+    }
+    let stage: 'full' | 'reduced' | 'default' = input.preamble.trim() ? 'full' : 'default'
     let drops = 0
+    let reducedSetup: ScriptSetup | null = null
     let edits: PreambleEdits = { ...NO_EDITS, dropLines: [], dropPackages: [] }
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       if (budget() <= 0) return attempt === 0 ? fail('busy', 'waited too long for other pictures') : fail('timeout', 'drawing took too long', { deps: lastDeps })
@@ -342,7 +379,11 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
       for (const name of await fs.readdir(cwd)) if (name.startsWith('snippet.') || name.startsWith('rte')) await fs.rm(path.join(cwd, name), { force: true })
       await fs.writeFile(path.join(cwd, 'snippet.tex'), assembly.source)
       const limit = budget()
-      const done = await run(plan.program, [...plan.args, 'snippet.tex'], cwd, env, limit, signal)
+      // During preamble recovery (reduced preamble, or after any preamble edit), omit
+      // -halt-on-error so TeX logs every failing preamble statement in one pass.
+      const batchPreamble = stage === 'reduced' || (stage === 'full' && (edits.dropLines.length > 0 || edits.articleClass || edits.dropPackages.length > 0))
+      const args = batchPreamble ? plan.args.filter((a) => a !== '-halt-on-error') : plan.args
+      const done = await run(plan.program, [...args, 'snippet.tex'], cwd, env, limit, signal)
       if (done.cancelled) return fail('cancelled', 'cancelled')
       if (done.timedOut) return fail('timeout', `${plan.label} took longer than ${Math.max(1, Math.round(limit / 1000))} s`, { label: plan.label, deps: lastDeps })
       if (done.tooLarge) return fail('error', `the picture wrote more than ${MAX_RUN_BYTES / 1024 / 1024} MB of files`, { label: plan.label, deps: lastDeps })
@@ -376,6 +417,7 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
       }
       const afterBegin = error.afterBegin
       const place = placeError(error, assembly, afterBegin)
+      const preambleErrors = summary.errors.filter((e) => !e.afterBegin)
 
       // What this way of compiling cannot do, wherever it shows: a bitmap's size in DVI mode needs
       // a pipe (shell escape, which stays off), a PDF-only primitive in DVI mode. The next way is
@@ -386,19 +428,26 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
       }
 
       // A class or package this machine does not have: draw without it.
-      if (error.missing && !afterBegin) {
-        const missing = error.missing
-        if (/\.cls$/.test(missing) && !edits.articleClass) {
-          edits = { ...edits, articleClass: true }
-          notes.push(`class ${missing.replace(/\.cls$/, '')} is not installed here: drew with article`)
-          continue
-        }
-        const name = missing.replace(/\.sty$/, '')
-        if (/\.sty$|^[^.]+$/.test(missing) && loadedPackages(preamble).includes(name) && !edits.dropPackages.includes(name)) {
-          edits = { ...edits, dropPackages: [...edits.dropPackages, name] }
-          notes.push(`package ${name} is not installed here`)
-          continue
-        }
+      const missingClass = preambleErrors.find((e) => e.missing && /\.cls$/.test(e.missing))
+      if (missingClass?.missing && !edits.articleClass) {
+        edits = { ...edits, articleClass: true }
+        notes.push(`class ${missingClass.missing.replace(/\.cls$/, '')} is not installed here: drew with article`)
+        continue
+      }
+      const loaded = new Set(loadedPackages(preamble))
+      const missingPkgs = [
+        ...new Set(
+          preambleErrors
+            .map((e) => e.missing)
+            .filter((m): m is string => !!m && /\.sty$|^[^.]+$/.test(m))
+            .map((m) => m.replace(/\.sty$/, ''))
+            .filter((name) => loaded.has(name) && !edits.dropPackages.includes(name))
+        )
+      ]
+      if (missingPkgs.length > 0) {
+        edits = { ...edits, dropPackages: [...edits.dropPackages, ...missingPkgs] }
+        if (stage === 'full') for (const name of missingPkgs) notes.push(`package ${name} is not installed here`)
+        continue
       }
       if (place.where === 'picture' || (place.where === 'file' && afterBegin) || (error.missing && afterBegin)) {
         return fail('error', error.message, {
@@ -410,42 +459,80 @@ export async function compilePicture(input: CompileInput): Promise<CompileResult
           deps
         })
       }
-      if (place.where === 'preamble' && !reduced && drops < MAX_PREAMBLE_DROPS) {
-        drops++
-        const statement = statementAt(preamble, place.line)
-        const lines = statement ? Array.from({ length: statement.last - statement.first + 1 }, (_, i) => statement.first + i) : [place.line]
-        if (!lines.every((n) => edits.dropLines.includes(n))) {
-          edits = { ...edits, dropLines: [...edits.dropLines, ...lines] }
-          notes.push(`skipped preamble line ${place.line}: ${error.message.slice(0, 120)}`)
+      if (place.where === 'preamble' && stage !== 'default' && drops < MAX_PREAMBLE_DROPS) {
+        const alreadyDropped = new Set(edits.dropLines)
+        const toDrop = new Set<number>()
+        const droppedStarts: number[] = []
+        for (const e of preambleErrors) {
+          const p = placeError(e, assembly, false)
+          if (p.where !== 'preamble') continue
+          const statement = statementAt(preamble, p.line)
+          const lines = statement ? Array.from({ length: statement.last - statement.first + 1 }, (_, i) => statement.first + i) : [p.line]
+          let addedAny = false
+          for (const n of lines) {
+            if (!alreadyDropped.has(n) && !toDrop.has(n)) {
+              toDrop.add(n)
+              addedAny = true
+            }
+          }
+          if (addedAny) droppedStarts.push(statement ? statement.first : p.line)
+        }
+        if (toDrop.size > 0) {
+          drops++
+          edits = { ...edits, dropLines: [...edits.dropLines, ...toDrop] }
+          if (stage === 'full') {
+            if (droppedStarts.length === 1) {
+              notes.push(`skipped preamble line ${droppedStarts[0]}: ${error.message.slice(0, 120)}`)
+            } else {
+              const shown = droppedStarts.slice(0, 5).join(', ') + (droppedStarts.length > 5 ? ', …' : '')
+              notes.push(`skipped ${droppedStarts.length} preamble statements (lines ${shown}): ${error.message.slice(0, 120)}`)
+            }
+          }
           continue
         }
       }
       // Another engine may read this preamble (LuaLaTeX, kept from writing its font cache, fails
       // where XeLaTeX draws the same fontspec preamble): it goes before setting the preamble aside.
       const nextProgram = plans.slice(planIndex + 1).findIndex((p) => p.program !== plan.program)
-      if (!reduced && nextProgram >= 0) {
+      if (stage === 'full' && nextProgram >= 0) {
         planIndex += nextProgram + 1
         continue
       }
-      // Last: the reduced preamble (article, the picture's packages, the document's macros).
-      if (!reduced) {
-        reduced = true
-        const candidates = loadedPackages(preamble)
+      // Next: the reduced preamble (article, the picture's packages, the document's macros).
+      if (stage === 'full') {
+        stage = 'reduced'
+        drops = 0
+        const raw = input.preamble || preamble
+        const candidates = [...new Set([...loadedPackages(raw), ...impliedPackages(raw)])]
         const installed = await installedPackages(tools, candidates, env)
-        // Unicode fonts set in the preamble are gone with it: pdfLaTeX (fastest) draws the rest,
-        // and the reduced preamble is made for the engine that really runs.
+        // The preamble's own fonts are gone with it: pdfLaTeX (fastest) draws the rest, or
+        // XeLaTeX when the picture's writing needs it (scripts.ts); the reduced preamble is made
+        // for the engine that really runs.
+        const setup = await scripts(tools, input.snippet, env)
+        reducedSetup = setup
         let engine = input.engine.engine
-        if (engine === 'lualatex' || engine === 'xelatex') {
-          const fast = plansFor('pdflatex', tools, needsPostScript(input.snippet))
-          if (fast.length) {
-            plans = fast
-            engine = 'pdflatex'
+        const wanted = setup.engine === 'xelatex' ? 'xelatex' : engine === 'lualatex' || engine === 'xelatex' ? 'pdflatex' : null
+        if (wanted && wanted !== engine) {
+          const next = plansFor(wanted, tools, needsPostScript(input.snippet))
+          if (next.length) {
+            plans = next
+            engine = wanted
           }
         }
         planIndex = 0
-        preamble = reducedPreamble(input.preamble || preamble, input.snippet, engine, (name) => installed.has(name))
+        preamble = reducedPreamble(raw, input.snippet, engine, (name) => installed.has(name), setup.lines)
         edits = { ...NO_EDITS, dropLines: [], dropPackages: [] }
         notes.push(`the preamble did not compile here (${error.message.slice(0, 80)}): drew with a reduced one`)
+        continue
+      }
+      // Last: if kept statements in the reduced preamble still fail before \begin{document},
+      // fall back to a minimal preamble with TikZ, common libraries and script support.
+      if (stage === 'reduced' && !afterBegin) {
+        stage = 'default'
+        drops = 0
+        planIndex = 0
+        preamble = defaultPreamble(input.snippet, reducedSetup?.lines ?? [])
+        edits = { ...NO_EDITS, dropLines: [], dropPackages: [] }
         continue
       }
       return fail('error', error.message, { where: place.where === 'preamble' ? 'preamble' : 'other', line: error.line, file: error.file, context: error.context, label: plan.label, deps })

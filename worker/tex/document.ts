@@ -161,8 +161,231 @@ export function preparePreamble(preamble: string, route: Route, edits: PreambleE
 export const COMMON_TIKZ_LIBRARIES =
   'arrows.meta,arrows,positioning,calc,shapes,shapes.geometric,shapes.misc,decorations.pathreplacing,decorations.pathmorphing,decorations.markings,patterns,fit,backgrounds,matrix,intersections,angles,quotes,3d,shadows,automata,trees,chains'
 
-/** Statements a picture may rely on, kept when the rest of the preamble is set aside. */
-const KEEP = /^\s*\\(?:usetikzlibrary|usepgfplotslibrary|pgfplotsset|tikzset|tikzstyle|tikzcdset|forestset|ctikzset|definecolor|colorlet|providecolor|newcommand|renewcommand|providecommand|DeclareMathOperator|DeclareRobustCommand|NewDocumentCommand|RenewDocumentCommand|ProvideDocumentCommand|def|gdef|let|newcounter|setcounter|newlength|setlength|pgfmathsetmacro|pgfkeys|SelectTips|xyoption|CompileMatrices|usepackage|RequirePackage)\b/
+/** Library loaders kept in the reduced preamble, outside the safe macro wrapper. */
+const LIBRARY_LOADER = /^\s*\\(?:usetikzlibrary|usepgfplotslibrary|SelectTips|xyoption|CompileMatrices)\b/
+
+/** Drawing setup, styles and colours kept in the reduced preamble (referenced by name, not \cs). */
+const ALWAYS_KEEP =
+  /^\s*\\(?:pgfplotsset|tikzset|tikzstyle|tikzcdset|forestset|ctikzset|definecolor|colorlet|providecolor|pgfkeys|pgfmathdeclarefunction)\b/
+
+const CS_PREFIX = new Set(['long', 'global', 'outer', 'protected'])
+const CS_DEFINERS = new Set([
+  'newcommand', 'renewcommand', 'providecommand', 'DeclareRobustCommand', 'DeclareMathOperator',
+  'NewDocumentCommand', 'RenewDocumentCommand', 'ProvideDocumentCommand', 'DeclareDocumentCommand',
+  'NewExpandableDocumentCommand', 'RenewExpandableDocumentCommand', 'ProvideExpandableDocumentCommand', 'DeclareExpandableDocumentCommand',
+  'def', 'gdef', 'edef', 'xdef', 'let',
+  'pgfmathsetmacro', 'pgfmathsetlengthmacro', 'pgfmathsettruncatemacro', 'pgfmathsetcount', 'pgfmathsetlength',
+  'newlength', 'setlength', 'addtolength',
+  'newsavebox', 'newdimen', 'newskip', 'newcount'
+])
+const ENV_DEFINERS = new Set([
+  'newenvironment', 'renewenvironment',
+  'NewDocumentEnvironment', 'RenewDocumentEnvironment', 'ProvideDocumentEnvironment', 'DeclareDocumentEnvironment'
+])
+const COUNTER_DEFINERS = new Set(['newcounter', 'setcounter', 'addtocounter', 'stepcounter', 'refstepcounter'])
+
+/** Packages a kept statement needs before it, when the dropped class was what loaded them. */
+const STATEMENT_PACKAGE: ReadonlyArray<[RegExp, string]> = [
+  [/^\s*\\(?:usetikzlibrary|tikzset|tikzstyle|pgfmath(?:set(?:length|truncate)?macro|setcount|setlength|declarefunction)|pgfkeys)\b/, 'tikz'],
+  [/^\s*\\(?:usepgfplotslibrary|pgfplotsset)\b/, 'pgfplots'],
+  [/^\s*\\tikzcdset\b/, 'tikz-cd'],
+  [/^\s*\\forestset\b/, 'forest'],
+  [/^\s*\\ctikzset\b/, 'circuitikz'],
+  [/^\s*\\(?:definecolor|colorlet|providecolor)\b/, 'xcolor'],
+  [/^\s*\\(?:SelectTips|xyoption|CompileMatrices)\b/, 'xy']
+]
+
+/** Packages kept statements in `preamble` need even when the preamble never wrote \usepackage for them. */
+export function impliedPackages(preamble: string): string[] {
+  const out = new Set<string>()
+  for (const st of statements(stripComments(preamble))) {
+    for (const [re, pkg] of STATEMENT_PACKAGE) if (re.test(st.text)) out.add(pkg)
+  }
+  return [...out]
+}
+
+/**
+ * Symbols (control sequences, environments, counters) defined or modified at top level by a
+ * preamble statement, and whether any target uses `@` (which cannot be parsed without \makeatletter).
+ */
+function statementTargets(text: string): { targets: string[]; hasAtTarget: boolean } {
+  const targets: string[] = []
+  let hasAtTarget = false
+  let depth = 0
+  let i = 0
+  const skipSpace = () => {
+    while (i < text.length && /\s/.test(text[i])) i++
+  }
+  const readCs = (): string | null => {
+    if (text[i] !== '\\' || i + 1 >= text.length) return null
+    i++
+    const start = i
+    if (/[A-Za-z@]/.test(text[i])) {
+      while (i < text.length && /[A-Za-z@]/.test(text[i])) i++
+    } else {
+      i++
+    }
+    return text.slice(start, i)
+  }
+  const readBracedWord = (): string | null => {
+    skipSpace()
+    if (text[i] !== '{') return null
+    const close = text.indexOf('}', i + 1)
+    if (close < 0) return null
+    const word = text.slice(i + 1, close).trim()
+    i = close + 1
+    return word
+  }
+  const readCsTarget = (): string | null => {
+    skipSpace()
+    if (text[i] === '{') {
+      const saved = i
+      i++
+      skipSpace()
+      const name = readCs()
+      skipSpace()
+      if (name !== null && text[i] === '}') {
+        i++
+        return name
+      }
+      i = saved
+      return null
+    }
+    return readCs()
+  }
+  while (i < text.length) {
+    const c = text[i]
+    if (depth > 0) {
+      if (c === '\\') i += 2
+      else {
+        if (c === '{') depth++
+        else if (c === '}') depth--
+        i++
+      }
+      continue
+    }
+    if (c === '{') {
+      depth++
+      i++
+      continue
+    }
+    if (c !== '\\') {
+      i++
+      continue
+    }
+    const cmd = readCs()
+    if (!cmd || CS_PREFIX.has(cmd)) continue
+    if (cmd === 'newif') {
+      const name = readCsTarget()
+      if (name) {
+        if (name.includes('@')) hasAtTarget = true
+        else if (name.startsWith('if') && name.length > 2) {
+          const base = name.slice(2)
+          targets.push(`cs:${name}`, `cs:${base}true`, `cs:${base}false`)
+        }
+      }
+    } else if (CS_DEFINERS.has(cmd)) {
+      skipSpace()
+      if (text[i] === '*') i++
+      const name = readCsTarget()
+      if (name) {
+        if (name.includes('@')) hasAtTarget = true
+        else if (/^[A-Za-z]+$/.test(name)) targets.push(`cs:${name}`)
+      }
+      if (cmd === 'let') {
+        skipSpace()
+        if (text[i] === '=') i++
+        skipSpace()
+        if (text[i] === '\\') readCs()
+        else if (i < text.length) i++
+      } else if (cmd === 'def' || cmd === 'gdef' || cmd === 'edef' || cmd === 'xdef') {
+        while (i < text.length && text[i] !== '{') {
+          if (text[i] === '\\') i += 2
+          else i++
+        }
+      }
+    } else if (ENV_DEFINERS.has(cmd)) {
+      skipSpace()
+      if (text[i] === '*') i++
+      const env = readBracedWord()
+      if (env) {
+        if (env.includes('@')) hasAtTarget = true
+        else if (/^[A-Za-z*]+$/.test(env)) targets.push(`env:${env}`)
+      }
+    } else if (COUNTER_DEFINERS.has(cmd)) {
+      const counter = readBracedWord()
+      if (counter) {
+        if (counter.includes('@')) hasAtTarget = true
+        else if (/^[A-Za-z]+$/.test(counter)) {
+          targets.push(`counter:${counter}`)
+          if (cmd === 'newcounter') targets.push(`counter-def:${counter}`)
+        }
+      }
+    }
+  }
+  return { targets, hasAtTarget }
+}
+
+/** Collects control sequences, environments and counters referenced in comment-stripped TeX. */
+function collectReferences(text: string, out: Set<string>): void {
+  for (const m of text.matchAll(/\\([A-Za-z]+)/g)) {
+    const name = m[1]
+    out.add(`cs:${name}`)
+    if (name.startsWith('the') && name.length > 3) out.add(`counter:${name.slice(3)}`)
+  }
+  for (const m of text.matchAll(/\\(?:begin|end)\s*\{([A-Za-z*]+)\}/g)) {
+    out.add(`env:${m[1]}`)
+    out.add(`cs:${m[1]}`)
+  }
+  for (const m of text.matchAll(/\\(?:value|arabic|roman|Roman|alph|Alph|fnsymbol|stepcounter|refstepcounter|addtocounter|setcounter|usecounter)\s*\{([A-Za-z]+)\}/g)) {
+    out.add(`counter:${m[1]}`)
+  }
+  for (const m of text.matchAll(/\\newcounter\s*\{[A-Za-z]+\}\s*\[([A-Za-z]+)\]/g)) {
+    out.add(`counter-def:${m[1]}`)
+  }
+}
+
+/**
+ * TeX-level wrapper around kept user statements in the reduced preamble: lets \newcommand,
+ * \renewcommand, \newenvironment, \renewenvironment, \DeclareMathOperator and xparse commands
+ * define-or-redefine without collisions, and makes \setcounter/\setlength/\newcounter/\newlength
+ * tolerate missing class counters or lengths. Restored right after user statements.
+ */
+const SAFE_PREAMBLE_BEGIN: readonly string[] = [
+  '\\makeatletter',
+  '\\let\\rte@orig@newcommand\\newcommand\\let\\rte@orig@renewcommand\\renewcommand',
+  '\\def\\rte@define@cmd{\\@ifstar{\\rte@define@cmd@star}{\\rte@define@cmd@nostar}}',
+  '\\def\\rte@define@cmd@star#1{\\let#1\\@empty\\rte@orig@renewcommand*{#1}}\\def\\rte@define@cmd@nostar#1{\\let#1\\@empty\\rte@orig@renewcommand{#1}}',
+  '\\let\\newcommand\\rte@define@cmd\\let\\renewcommand\\rte@define@cmd',
+  '\\let\\rte@orig@newenvironment\\newenvironment\\let\\rte@orig@renewenvironment\\renewenvironment',
+  '\\def\\rte@define@env{\\@ifstar{\\rte@define@env@star}{\\rte@define@env@nostar}}',
+  '\\def\\rte@define@env@star#1{\\expandafter\\let\\csname #1\\endcsname\\@empty\\rte@orig@renewenvironment*{#1}}\\def\\rte@define@env@nostar#1{\\expandafter\\let\\csname #1\\endcsname\\@empty\\rte@orig@renewenvironment{#1}}',
+  '\\let\\newenvironment\\rte@define@env\\let\\renewenvironment\\rte@define@env',
+  '\\let\\rte@orig@setcounter\\setcounter\\let\\rte@orig@addtocounter\\addtocounter\\let\\rte@orig@stepcounter\\stepcounter\\let\\rte@orig@refstepcounter\\refstepcounter\\let\\rte@orig@newcounter\\newcounter',
+  '\\def\\rte@setcounter#1#2{\\@ifundefined{c@#1}{}{\\rte@orig@setcounter{#1}{#2}}}\\def\\rte@addtocounter#1#2{\\@ifundefined{c@#1}{}{\\rte@orig@addtocounter{#1}{#2}}}',
+  '\\def\\rte@stepcounter#1{\\@ifundefined{c@#1}{}{\\rte@orig@stepcounter{#1}}}\\def\\rte@refstepcounter#1{\\@ifundefined{c@#1}{}{\\rte@orig@refstepcounter{#1}}}',
+  '\\def\\rte@newcounter#1{\\@ifnextchar[{\\rte@newcounter@opt{#1}}{\\rte@newcounter@noopt{#1}}}',
+  '\\def\\rte@newcounter@noopt#1{\\@ifundefined{c@#1}{\\rte@orig@newcounter{#1}}{}}\\def\\rte@newcounter@opt#1[#2]{\\@ifundefined{c@#1}{\\@ifundefined{c@#2}{\\rte@orig@newcounter{#1}}{\\rte@orig@newcounter{#1}[#2]}}{}}',
+  '\\let\\setcounter\\rte@setcounter\\let\\addtocounter\\rte@addtocounter\\let\\stepcounter\\rte@stepcounter\\let\\refstepcounter\\rte@refstepcounter\\let\\newcounter\\rte@newcounter',
+  '\\let\\rte@orig@setlength\\setlength\\let\\rte@orig@addtolength\\addtolength\\let\\rte@orig@newlength\\newlength',
+  '\\def\\rte@setlength#1#2{\\ifdefined#1\\ifx#1\\relax\\else\\rte@orig@setlength{#1}{#2}\\fi\\fi}\\def\\rte@addtolength#1#2{\\ifdefined#1\\ifx#1\\relax\\else\\rte@orig@addtolength{#1}{#2}\\fi\\fi}\\def\\rte@newlength#1{\\ifdefined#1\\else\\rte@orig@newlength{#1}\\fi}',
+  '\\let\\setlength\\rte@setlength\\let\\addtolength\\rte@addtolength\\let\\newlength\\rte@newlength',
+  '\\ifdefined\\DeclareMathOperator\\let\\rte@orig@DeclareMathOperator\\DeclareMathOperator\\def\\rte@DeclareMathOperator{\\@ifstar{\\rte@DeclareMathOperator@star}{\\rte@DeclareMathOperator@nostar}}\\def\\rte@DeclareMathOperator@star#1{\\let#1\\relax\\rte@orig@DeclareMathOperator*{#1}}\\def\\rte@DeclareMathOperator@nostar#1{\\let#1\\relax\\rte@orig@DeclareMathOperator{#1}}\\let\\DeclareMathOperator\\rte@DeclareMathOperator\\fi',
+  '\\ifdefined\\DeclareDocumentCommand\\let\\rte@orig@NewDocumentCommand\\NewDocumentCommand\\let\\rte@orig@RenewDocumentCommand\\RenewDocumentCommand\\let\\rte@orig@NewExpandableDocumentCommand\\NewExpandableDocumentCommand\\let\\rte@orig@RenewExpandableDocumentCommand\\RenewExpandableDocumentCommand\\let\\NewDocumentCommand\\DeclareDocumentCommand\\let\\RenewDocumentCommand\\DeclareDocumentCommand\\let\\NewExpandableDocumentCommand\\DeclareExpandableDocumentCommand\\let\\RenewExpandableDocumentCommand\\DeclareExpandableDocumentCommand\\fi',
+  '\\ifdefined\\DeclareDocumentEnvironment\\let\\rte@orig@NewDocumentEnvironment\\NewDocumentEnvironment\\let\\rte@orig@RenewDocumentEnvironment\\RenewDocumentEnvironment\\let\\NewDocumentEnvironment\\DeclareDocumentEnvironment\\let\\RenewDocumentEnvironment\\DeclareDocumentEnvironment\\fi',
+  '\\makeatother'
+]
+
+const SAFE_PREAMBLE_END: readonly string[] = [
+  '\\makeatletter',
+  '\\let\\newcommand\\rte@orig@newcommand\\let\\renewcommand\\rte@orig@renewcommand\\let\\newenvironment\\rte@orig@newenvironment\\let\\renewenvironment\\rte@orig@renewenvironment',
+  '\\let\\setcounter\\rte@orig@setcounter\\let\\addtocounter\\rte@orig@addtocounter\\let\\stepcounter\\rte@orig@stepcounter\\let\\refstepcounter\\rte@orig@refstepcounter\\let\\newcounter\\rte@orig@newcounter',
+  '\\let\\setlength\\rte@orig@setlength\\let\\addtolength\\rte@orig@addtolength\\let\\newlength\\rte@orig@newlength',
+  '\\ifdefined\\rte@orig@DeclareMathOperator\\let\\DeclareMathOperator\\rte@orig@DeclareMathOperator\\fi',
+  '\\ifdefined\\rte@orig@NewDocumentCommand\\let\\NewDocumentCommand\\rte@orig@NewDocumentCommand\\let\\RenewDocumentCommand\\rte@orig@RenewDocumentCommand\\let\\NewExpandableDocumentCommand\\rte@orig@NewExpandableDocumentCommand\\let\\RenewExpandableDocumentCommand\\rte@orig@RenewExpandableDocumentCommand\\fi',
+  '\\ifdefined\\rte@orig@NewDocumentEnvironment\\let\\NewDocumentEnvironment\\rte@orig@NewDocumentEnvironment\\let\\RenewDocumentEnvironment\\rte@orig@RenewDocumentEnvironment\\fi',
+  '\\makeatother'
+]
 
 /** Packages the reduced preamble keeps when the document loads them and they are installed. */
 const SAFE_PACKAGES = new Set([
@@ -175,10 +398,11 @@ const SAFE_PACKAGES = new Set([
 ])
 
 /**
- * A preamble that works almost anywhere: article, the picture's packages, and from the document
- * only the libraries, styles, colours and macros a picture may use.
+ * A preamble that works almost anywhere: article, the picture's packages, graphics libraries and
+ * styles, and only the macros/environments/counters/lengths reachable from the picture (transitive
+ * closure), wrapped so redefinitions and missing class registers do not fail at definition time.
  */
-export function reducedPreamble(original: string, snippet: string, engine: Engine, installed: (pkg: string) => boolean): string {
+export function reducedPreamble(original: string, snippet: string, engine: Engine, installed: (pkg: string) => boolean, scriptLines: string[] = []): string {
   const lines: string[] = []
   const options = /\\documentclass\s*\[([^\]]*)\]/.exec(stripComments(original))?.[1] ?? ''
   const size = options
@@ -187,25 +411,84 @@ export function reducedPreamble(original: string, snippet: string, engine: Engin
     .filter((o) => /^1[0-2]pt$/.test(o))
   lines.push(`\\documentclass${size.length ? `[${size[0]}]` : ''}{article}`)
   lines.push('\\usepackage{amsmath,amssymb}')
-  if (hasHangul(snippet) || hasHangul(original)) lines.push('\\usepackage{kotex}')
-  for (const st of statements(stripComments(original))) {
-    if (!KEEP.test(st.text)) continue
-    if (/^\s*\\(?:usepackage|RequirePackage)\b/.test(st.text)) {
-      const names = loadedPackages(st.text).filter((name) => SAFE_PACKAGES.has(name) && installed(name))
+  // The writing systems the picture uses (scripts.ts): kotex, xeCJK with TeX Live's fonts…
+  lines.push(...scriptLines)
+  const loaded = new Set<string>(['amsmath', 'amssymb', ...loadedPackages(scriptLines.join('\n'))])
+  const pkgLines: string[] = []
+  const libraryLines: string[] = []
+  const needed = new Set<string>()
+  collectReferences(stripComments(snippet), needed)
+
+  interface Candidate {
+    index: number
+    text: string
+    targets: string[]
+    kept: boolean
+  }
+  const userCandidates: Candidate[] = []
+  const allStatements = statements(stripComments(original))
+  for (let idx = 0; idx < allStatements.length; idx++) {
+    const text = allStatements[idx].text
+    if (/^\s*\\(?:usepackage|RequirePackage)\b/.test(text)) {
+      const names = loadedPackages(text).filter((name) => SAFE_PACKAGES.has(name) && installed(name))
       // Unicode fonts only work with the engines that have them.
       const usable = names.filter((name) => (name !== 'fontspec' && name !== 'unicode-math') || engine === 'xelatex' || engine === 'lualatex')
-      if (usable.length) lines.push(`\\usepackage{${usable.join(',')}}`)
+      if (usable.length) {
+        pkgLines.push(`\\usepackage{${usable.join(',')}}`)
+        for (const name of usable) loaded.add(name)
+      }
       continue
     }
-    lines.push(st.text)
+    if (LIBRARY_LOADER.test(text)) {
+      libraryLines.push(text)
+      continue
+    }
+    if (ALWAYS_KEEP.test(text)) {
+      userCandidates.push({ index: idx, text, targets: [], kept: true })
+      collectReferences(text, needed)
+      continue
+    }
+    const { targets, hasAtTarget } = statementTargets(text)
+    if (targets.length > 0 && !hasAtTarget) {
+      userCandidates.push({ index: idx, text, targets, kept: false })
+    }
+  }
+
+  // Transitive closure: pull in any definition referenced by the picture or by already-kept statements.
+  let progress = true
+  while (progress) {
+    progress = false
+    for (const cand of userCandidates) {
+      if (cand.kept) continue
+      if (cand.targets.some((t) => needed.has(t))) {
+        cand.kept = true
+        collectReferences(cand.text, needed)
+        progress = true
+      }
+    }
+  }
+
+  const keptUserLines = userCandidates.filter((c) => c.kept).map((c) => c.text)
+  for (const text of [...libraryLines, ...keptUserLines]) {
+    for (const [re, pkg] of STATEMENT_PACKAGE) {
+      if (re.test(text) && !loaded.has(pkg) && installed(pkg)) {
+        pkgLines.push(pkg === 'xy' ? '\\usepackage[all]{xy}' : `\\usepackage{${pkg}}`)
+        loaded.add(pkg)
+      }
+    }
+  }
+
+  lines.push(...pkgLines, ...libraryLines)
+  if (keptUserLines.length > 0) {
+    lines.push(...SAFE_PREAMBLE_BEGIN, ...keptUserLines, ...SAFE_PREAMBLE_END)
   }
   return lines.join('\n')
 }
 
 /** The preamble for a picture whose document has none (a section file, or a file on an SSH host). */
-export function defaultPreamble(snippet: string): string {
+export function defaultPreamble(snippet: string, scriptLines: string[] = []): string {
   const lines = ['\\documentclass{article}', '\\usepackage{amsmath,amssymb}']
-  if (hasHangul(snippet)) lines.push('\\usepackage{kotex}')
+  lines.push(...scriptLines)
   lines.push('\\usepackage{tikz}', `\\usetikzlibrary{${COMMON_TIKZ_LIBRARIES}}`)
   if (packagesFor(snippet).includes('pgfplots')) lines.push('\\usepackage{pgfplots}', '\\pgfplotsset{compat=newest}', '\\usepgfplotslibrary{groupplots,fillbetween}')
   return lines.join('\n')

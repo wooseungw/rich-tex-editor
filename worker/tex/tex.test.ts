@@ -4,11 +4,12 @@ import * as path from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
 import { JobQueue, PictureCache, type Picture } from './cache'
 import { compilePicture, literalFolder, placeError } from './compile'
-import { assemble, defaultPreamble, NO_EDITS, packagesFor, preparePreamble, reducedPreamble, statementAt, statements } from './document'
+import { assemble, defaultPreamble, impliedPackages, NO_EDITS, packagesFor, preparePreamble, reducedPreamble, statementAt, statements } from './document'
 import { chooseEngine, latexmkEngine, magicEngine, preambleEngine, programEngine } from './engine'
 import { parseLog, recordedInputs } from './log'
 import { findLatexmkrc, findRoot, namedRoot, preambleOf, referencedFiles } from './root'
 import { finishSvg, sanitizeSvg } from './svg'
+import { scriptFiles, scriptSetup } from './scripts'
 import { candidateFolders, findToolchain, plansFor, type Toolchain } from './toolchain'
 
 const temporary: string[] = []
@@ -115,20 +116,77 @@ test('document: the reduced preamble keeps what a picture may use', () => {
     '\\usepackage{acmstuff,amsmath,tikz}',
     '\\usetikzlibrary{positioning}',
     '\\newcommand{\\R}{\\mathbb{R}}',
+    '\\newcommand{\\Unused}{nope}',
     '\\tikzset{box/.style={draw,',
     '  rounded corners}}',
     '\\acmConference{X}',
     '\\setmainfont{Foo}'
   ].join('\n')
-  const out = reducedPreamble(pre, 'snippet 한글', 'pdflatex', (name) => name !== 'acmstuff')
+  const out = reducedPreamble(pre, 'snippet 한글 $\\R$', 'pdflatex', (name) => name !== 'acmstuff', ['\\usepackage{kotex}'])
   assert.match(out, /^\\documentclass\[12pt\]\{article\}/)
   assert.match(out, /\\usepackage\{kotex\}/)
   assert.match(out, /\\usepackage\{amsmath,tikz\}/)
   assert.match(out, /\\usetikzlibrary\{positioning\}/)
   assert.match(out, /\\newcommand\{\\R\}/)
+  assert.ok(!out.includes('\\Unused'), 'unreferenced macros are excluded')
   assert.match(out, /\\tikzset\{box\/\.style=\{draw,\n {2}rounded corners\}\}/)
   assert.ok(!out.includes('acmConference') && !out.includes('setmainfont') && !out.includes('acmstuff'))
   assert.match(defaultPreamble('\\begin{axis}\\addplot{x};\\end{axis}'), /\\pgfplotsset\{compat=newest\}/)
+})
+
+test('document: the reduced preamble uses transitive closure, TeX-level wrapping and implied packages', () => {
+  const pre = [
+    '\\documentclass{dongguk-thesis}',
+    '\\renewcommand\\ThesisYear{2027}',
+    '\\renewcommand*{\\vec}[1]{\\mathbf{#1}}',
+    '\\RenewDocumentCommand{\\usedDocCmd}{m}{#1}',
+    '\\RenewDocumentCommand{\\unusedDocCmd}{m}{#1}',
+    '\\renewcommand{\\@biblabel}[1]{[#1]}',
+    '\\def\\my@internal{x}',
+    '\\newcommand{\\myHelper}{\\mathrm{sh}}',
+    '\\newcommand{\\mySh}{\\myHelper}',
+    '\\newcommand{\\unusedHelper}{z}',
+    '\\newcommand{\\unusedMacro}{\\unusedHelper}',
+    '\\newcommand{\\styleColor}{blue}',
+    '\\renewenvironment{myBox}{[}{]}',
+    '\\renewenvironment{unusedEnv}{a}{b}',
+    '\\setcounter{chapter}{1}',
+    '\\newcounter{thm}[chapter]',
+    '\\setcounter{thm}{2}',
+    '\\setlength{\\bibitemsep}{0pt}',
+    '\\newlength{\\myLen}',
+    '\\setlength{\\myLen}{2cm}',
+    '\\definecolor{accent}{RGB}{234,85,20}',
+    '\\tikzset{node/.style={draw=\\styleColor}}',
+    '\\usetikzlibrary{positioning}'
+  ].join('\n')
+  assert.deepEqual(impliedPackages(pre).sort(), ['tikz', 'xcolor'])
+  const snippet = '\\begin{tikzpicture}\\begin{myBox}\\node[minimum width=\\myLen] {$\\vec{x}$ $E_{\\mySh}$ \\usedDocCmd{a} \\thethm};\\end{myBox}\\end{tikzpicture}'
+  const out = reducedPreamble(pre, snippet, 'pdflatex', () => true, ['\\usepackage{kotex}'])
+  // Unreferenced class metadata, counters, lengths, macros and environments are excluded.
+  assert.ok(!out.includes('ThesisYear'), 'unused \\ThesisYear excluded')
+  assert.ok(!out.includes('unusedDocCmd') && !out.includes('unusedMacro') && !out.includes('unusedHelper'), 'unused macros excluded')
+  assert.ok(!out.includes('unusedEnv'), 'unused environment excluded')
+  assert.ok(!out.includes('\\setcounter{chapter}'), 'unused chapter counter excluded')
+  assert.ok(!out.includes('bibitemsep'), 'unused length excluded')
+  assert.ok(!out.includes('@biblabel') && !out.includes('my@internal'), '@-commands need \\makeatletter and are skipped')
+  // Directly and transitively referenced definitions are kept in source order.
+  assert.ok(out.includes('\\renewcommand*{\\vec}[1]{\\mathbf{#1}}'))
+  assert.ok(out.includes('\\RenewDocumentCommand{\\usedDocCmd}{m}{#1}'))
+  assert.ok(out.indexOf('\\newcommand{\\myHelper}') < out.indexOf('\\newcommand{\\mySh}'), 'transitive macro dependency kept in order')
+  assert.ok(out.includes('\\newcommand{\\styleColor}{blue}'), 'macro referenced by kept \\tikzset pulled in')
+  assert.ok(out.includes('\\renewenvironment{myBox}{[}{]}'))
+  assert.ok(out.includes('\\newcounter{thm}[chapter]') && out.includes('\\setcounter{thm}{2}'))
+  assert.ok(out.includes('\\newlength{\\myLen}') && out.includes('\\setlength{\\myLen}{2cm}'))
+  // Packages and libraries sit before the TeX-level wrapper; user statements sit inside it.
+  assert.ok(out.indexOf('\\usepackage{xcolor}') < out.indexOf('\\definecolor{accent}'), 'xcolor loaded before \\definecolor')
+  assert.ok(out.indexOf('\\usepackage{tikz}') < out.indexOf('\\usetikzlibrary{positioning}'), 'tikz loaded before \\usetikzlibrary')
+  assert.ok(out.indexOf('\\usetikzlibrary{positioning}') < out.indexOf('\\rte@define@cmd'), 'library loaders stay outside safe wrapper')
+  assert.ok(out.indexOf('\\let\\renewcommand\\rte@define@cmd') < out.indexOf('\\renewcommand*{\\vec}'), 'wrapper opens before user statements')
+  assert.ok(out.indexOf('\\renewcommand*{\\vec}') < out.indexOf('\\let\\renewcommand\\rte@orig@renewcommand'), 'wrapper restores after user statements')
+  // No wrapper emitted when no user statements are kept.
+  const bare = reducedPreamble('\\documentclass{cls}\n\\renewcommand\\ThesisYear{2027}\n\\usetikzlibrary{calc}', '\\begin{tikzpicture}\\end{tikzpicture}', 'pdflatex', () => true)
+  assert.ok(!bare.includes('rte@define@cmd'))
 })
 
 // ----- TeX's log ----------------------------------------------------------------------------------
@@ -153,6 +211,22 @@ test('log: the first error, where it is, and what TeX had read', () => {
   })
   assert.deepEqual(out.boxes, [{ width: 10, height: 5.5, depth: 1.25 }])
   assert.equal(out.fontSize, 10)
+  assert.equal(out.errors.length, 2, 'all errors in the log are collected')
+  assert.equal(out.errors[1].line, 14)
+  assert.equal(out.errors[1].message, 'Another error.')
+  assert.equal(out.errors[1].afterBegin, true)
+  const multi = parseLog([
+    './snippet.tex:4: Package xcolor Error: Undefined color `A\'.',
+    './snippet.tex:6: Package xcolor Error: Undefined color `B\'.',
+    'l.6 \\colorlet{b}{B}',
+    'RTE-FONTSIZE:10',
+    './snippet.tex:20: Undefined control sequence.',
+    'l.20 \\badpic'
+  ].join('\n'))
+  assert.equal(multi.errors.length, 3)
+  assert.deepEqual(multi.errors.map((e) => [e.line, e.afterBegin]), [[4, false], [6, false], [20, true]])
+  assert.equal(multi.errors[0].context, '', 'first error does not steal next error context')
+  assert.equal(multi.errors[1].context, '\\colorlet{b}{B}')
   const missing = parseLog("./snippet.tex:3: LaTeX Error: File `iclrstyle.sty' not found.\n\nType X to quit")
   assert.equal(missing.error?.missing, 'iclrstyle.sty')
   assert.equal(missing.error?.afterBegin, false)
@@ -379,5 +453,118 @@ test('compile: a picture file named by absolute path is never drawn in, even wit
   for (const snippet of [`\\XeTeXpicfile "${dir}/photo.png" width 2cm`, `${force}\\XeTeXpicfile "${dir}/photo.png" width 2cm`]) {
     const r = await compilePicture({ preamble: '\\documentclass{article}', snippet, mode: 'block', engine: { engine: 'xelatex', reason: 't' }, texInputs: [], tools })
     assert.ok(!r.ok || !r.drawn.svg.includes('data:image'), snippet)
+  }
+})
+
+test('scripts: each writing system gets its setup; one CJK setup and one main font at most', () => {
+  const all = () => true
+  assert.deepEqual(scriptSetup('plain ascii', all), { engine: 'pdflatex', lines: [], names: [] })
+  assert.deepEqual(scriptSetup('한글', all), { engine: 'pdflatex', lines: ['\\usepackage{kotex}'], names: ['Korean'] })
+  assert.equal(scriptSetup('ひらがな漢字', all).names.join(), 'Japanese', 'kana decides Japanese over Chinese')
+  assert.equal(scriptSetup('中文', all).names.join(), 'Chinese')
+  assert.equal(scriptSetup('Привет', all).engine, 'xelatex')
+  assert.deepEqual(scriptSetup('שלום и мир', all).names, ['Hebrew, Indic, Thai and other scripts'], 'one main font: FreeSerif covers Cyrillic too')
+  assert.deepEqual(scriptSetup('한글 и русский', all).names, ['Korean', 'Cyrillic and Greek'])
+  // An entry whose fonts are not installed is skipped.
+  assert.deepEqual(scriptSetup('ひらがな', (f) => !f.startsWith('HaranoAji')).names, [])
+  assert.ok(scriptFiles().includes('cmunrm.otf'))
+})
+
+test('compile: failing class falls back via transitive closure, TeX wrapper and 1-pass batch drop', async () => {
+  const tools = await findToolchain()
+  if (!tools.bin.latex || !tools.bin.xelatex || !tools.bin.dvisvgm) return
+  const dir = await tempDir()
+  await write(dir, 'dongguk-thesis.cls', '\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesClass{dongguk-thesis}\n\\ClassError{dongguk-thesis}{HY SinMyeongJo (H2MJSM.TTF) is required.}{}\n')
+  const preamble = [
+    '\\documentclass{dongguk-thesis}',
+    '\\renewcommand\\ThesisYear{2027}',
+    '\\renewcommand\\ThesisMonth{2}',
+    '\\renewcommand\\ThesisTitle{논문 제목}',
+    '\\setcounter{chapter}{1}',
+    '\\setlength{\\bibitemsep}{0pt}',
+    // Six broken preamble statements (> MAX_PREAMBLE_DROPS) to exercise 1-pass batch drop.
+    '\\colorlet{broken1}{MissingClassColor1}',
+    '\\colorlet{broken2}{MissingClassColor2}',
+    '\\colorlet{broken3}{MissingClassColor3}',
+    '\\colorlet{broken4}{MissingClassColor4}',
+    '\\colorlet{broken5}{MissingClassColor5}',
+    '\\colorlet{broken6}{MissingClassColor6}',
+    // Used definitions exercising transitive closure + TeX-level wrapper.
+    '\\newcommand{\\myBase}{\\mathrm{sh}}',
+    '\\newcommand{\\mySh}{\\myBase}',
+    '\\newcommand{\\vec}[1]{\\mathbf{#1}}',
+    '\\RenewDocumentCommand{\\tagLabel}{m}{\\textbf{#1}}',
+    '\\renewenvironment{myScope}{\\begin{scope}}{\\end{scope}}',
+    '\\newcounter{thm}[chapter]',
+    '\\setcounter{thm}{3}'
+  ].join('\n')
+  const snippet = [
+    '\\resizebox{\\linewidth}{!}{%',
+    '\\begin{tikzpicture}[module/.style={draw=black!55,rounded corners=2pt,align=center,font=\\small}]',
+    '\\begin{myScope}',
+    '\\node[module] (encoder) at (0,0) {\\tagLabel{공유 인코더}\\\\$E_{\\mySh}(\\vec{x})$ (\\thethm)};',
+    '\\node[module] (translator) at (4,0) {특징 번역기\\\\$T_\\theta$};',
+    '\\draw[->] (encoder) -- (translator);',
+    '\\end{myScope}',
+    '\\end{tikzpicture}%',
+    '}'
+  ].join('\n')
+  const drawn = await compilePicture({
+    preamble,
+    snippet,
+    mode: 'block',
+    engine: { engine: 'xelatex', reason: 'font commands' },
+    texInputs: [dir],
+    tools
+  })
+  assert.equal(drawn.ok, true, drawn.ok ? '' : `${drawn.where}: ${drawn.message}\n${drawn.context}`)
+  if (drawn.ok) {
+    assert.ok(drawn.drawn.svg.includes('<svg'))
+    assert.ok(drawn.notes.some((n) => /dongguk-thesis.*drew with a reduced one/.test(n)), drawn.notes.join('; '))
+  }
+  // When the picture itself fails after falling back, the note says "tried", not "drew with".
+  const failed = await compilePicture({
+    preamble,
+    snippet: '\\begin{tikzpicture}\\node {\\noSuchMacroInPicture};\\end{tikzpicture}',
+    mode: 'block',
+    engine: { engine: 'xelatex', reason: 'font commands' },
+    texInputs: [dir],
+    tools
+  })
+  assert.equal(failed.ok, false)
+  if (!failed.ok) {
+    assert.equal(failed.where, 'picture')
+    assert.ok(failed.notes.some((n) => /tried a reduced one/.test(n)), failed.notes.join('; '))
+    assert.ok(!failed.notes.some((n) => /drew with/.test(n)), failed.notes.join('; '))
+  }
+})
+
+test('compile: 1-pass batch drop recovers full preamble with more than 3 failing lines', async () => {
+  const tools = await findToolchain()
+  if (!tools.bin.latex || !tools.bin.dvisvgm) return
+  const preamble = [
+    '\\documentclass{article}',
+    '\\usepackage{xcolor,tikz}',
+    '\\colorlet{bad1}{NoSuch1}',
+    '\\colorlet{bad2}{NoSuch2}',
+    '\\colorlet{bad3}{NoSuch3}',
+    '\\colorlet{bad4}{NoSuch4}',
+    '\\colorlet{bad5}{NoSuch5}',
+    '\\colorlet{bad6}{NoSuch6}',
+    '\\newcommand{\\keptMacro}{OK}'
+  ].join('\n')
+  const drawn = await compilePicture({
+    preamble,
+    snippet: '\\begin{tikzpicture}\\node {\\keptMacro};\\end{tikzpicture}',
+    mode: 'block',
+    engine: { engine: 'pdflatex', reason: 'default' },
+    texInputs: [],
+    tools
+  })
+  assert.equal(drawn.ok, true, drawn.ok ? '' : `${drawn.where}: ${drawn.message}\n${drawn.context}`)
+  if (drawn.ok) {
+    assert.ok(drawn.drawn.svg.includes('<svg'))
+    assert.ok(drawn.notes.some((n) => /skipped 5 preamble statements/.test(n)), drawn.notes.join('; '))
+    assert.ok(!drawn.notes.some((n) => /reduced/.test(n)), 'recovered in full preamble without falling back to reduced')
   }
 })
