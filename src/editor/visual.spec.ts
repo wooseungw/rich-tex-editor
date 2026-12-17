@@ -236,6 +236,14 @@ test('a tabular inside \\resizebox is drawn as a table with its box', () => {
   // Text after the box on the same line keeps the table in source form.
   const shared = decorations('|x\n\\scalebox{0.8}{\\begin{tabular}{l}\na\n\\end{tabular}} tail')
   assert.ok(!shared.seen.some((s) => s.widget instanceof TableWidget))
+  // `\adjustbox` and multiline comment headers around a tabular are drawn with their box too.
+  const adj = decorations('|x\n\\adjustbox{max width=\\textwidth}{%\n% comment\n\\begin{tabular}{lr}\na & b \\\\\n\\end{tabular}\n}\nAfter')
+  const adjTable = adj.seen.find((s) => s.widget instanceof TableWidget)
+  assert.ok(adjTable)
+  assert.equal(
+    adj.doc.slice(adjTable.from, adjTable.to),
+    '\\adjustbox{max width=\\textwidth}{%\n% comment\n\\begin{tabular}{lr}\na & b \\\\\n\\end{tabular}\n}'
+  )
 })
 
 test('a table is drawn when what shares its last line prints nothing', () => {

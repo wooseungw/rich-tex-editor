@@ -11,7 +11,18 @@ import {
   type Text
 } from '@codemirror/state'
 import { type DocTerms, fill } from '../i18n/index'
-import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view'
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  hoverTooltip,
+  keymap,
+  showTooltip,
+  type Tooltip,
+  ViewPlugin,
+  type ViewUpdate
+} from '@codemirror/view'
+import { fitTables } from '../ui/table-layout'
 import type { Construct, EnvConstruct, FormatConstruct, HeadingConstruct, RefConstruct } from '../latex/scan'
 import { plainText, todayText } from '../latex/scan'
 import { type Analysis, analysisField } from './analysis'
@@ -914,8 +925,12 @@ const clickHandlers = EditorView.domEventHandlers({
     }
     const widget = target.closest<HTMLElement>('[data-rt-reveal]')
     if (!widget || !view.contentDOM.contains(widget)) return false
-    // A press on a wide table's scrollbar scrolls it (the browser's default) instead of opening it.
-    if (target.classList.contains('rt-table-wrap') && event.offsetY >= target.clientHeight) return true
+    // A press on a wide table's scrollbar (classic or macOS overlay) scrolls it instead of opening it.
+    const tableWrap = target.closest<HTMLElement>('.rt-table-wrap')
+    if (tableWrap && tableWrap.scrollWidth > tableWrap.clientWidth) {
+      const rect = tableWrap.getBoundingClientRect()
+      if (event.clientY >= rect.bottom - 14) return true
+    }
     const start = view.posAtDOM(widget)
     const offset = Number(widget.dataset.rtReveal) || 0
     event.preventDefault()
@@ -924,6 +939,63 @@ const clickHandlers = EditorView.domEventHandlers({
     return true
   }
 })
+
+/** Expands wide tables into the pane margins and scales `\resizebox`/`\scalebox` tables to fit. */
+const tableLayoutPlugin = ViewPlugin.fromClass(
+  class {
+    private raf = 0
+    private lastWidth = 0
+    private destroyed = false
+    private readonly observer: ResizeObserver | null
+
+    constructor(private readonly view: EditorView) {
+      this.observer =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => {
+              const w = this.view.scrollDOM.clientWidth
+              if (w > 0 && w !== this.lastWidth) this.schedule()
+            })
+          : null
+      this.observer?.observe(view.scrollDOM)
+      void document.fonts?.ready.then(() => {
+        if (!this.destroyed) this.schedule()
+      })
+      this.schedule()
+    }
+
+    update(update: ViewUpdate): void {
+      if (!update.docChanged && !update.viewportChanged && !update.geometryChanged && !update.selectionSet) return
+      const width = this.view.scrollDOM.clientWidth
+      if (width <= 0) return
+      const tag = `${width}`
+      for (const wrap of this.view.contentDOM.querySelectorAll<HTMLElement>('.rt-table-wrap')) {
+        if (wrap.dataset.rtFitted !== tag) {
+          this.schedule()
+          return
+        }
+      }
+    }
+
+    private schedule(): void {
+      if (this.raf || this.destroyed) return
+      if (typeof requestAnimationFrame === 'undefined') return
+      this.raf = requestAnimationFrame(() => {
+        this.raf = 0
+        if (this.destroyed) return
+        const width = this.view.scrollDOM.clientWidth
+        if (width <= 0) return
+        this.lastWidth = width
+        if (fitTables(this.view.contentDOM, this.view.scrollDOM)) this.view.requestMeasure()
+      })
+    }
+
+    destroy(): void {
+      this.destroyed = true
+      if (this.raf) cancelAnimationFrame(this.raf)
+      this.observer?.disconnect()
+    }
+  }
+)
 
 export function visualMode(): Extension {
   return [
@@ -938,6 +1010,7 @@ export function visualMode(): Extension {
     mathTooltipField,
     footnoteHover,
     clickHandlers,
+    tableLayoutPlugin,
     EditorView.editorAttributes.of({ class: 'cm-rt-visual' })
   ]
 }

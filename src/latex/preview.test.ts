@@ -496,3 +496,23 @@ test('only a column with an absolute width gets a minimum', () => {
   const out = html('\\begin{tabular}{p{0.5\\linewidth}l} a & b \\end{tabular}')
   assert.match(out, /<td class="rt-al-p rt-wrap" style="width:50%">a<\/td>/, out)
 })
+
+test('scaling boxes around a tabular mark fit or scale on the table wrap', () => {
+  const resized = html('\\centering\n\\resizebox{\\textwidth}{!}{%\n\\begin{tabular}{lr} a & b \\end{tabular}}')
+  assert.match(resized, /<div class="rt-table-wrap rt-al-c" data-rt-fit="100"/, resized)
+  assert.ok(resized.includes('<div class="rt-table-stage"><table class="rt-tabular">'), resized)
+  assert.ok(!resized.includes('<div class="rt-par'), resized)
+
+  const partial = html('\\resizebox*{0.85\\linewidth}{!}{\\begin{tabular}{l} a \\end{tabular}}')
+  assert.match(partial, /<div class="rt-table-wrap" data-rt-fit="85"/, partial)
+
+  const scaled = html('\\scalebox{0.75}{\\begin{tabular}{l} a \\end{tabular}}')
+  assert.match(scaled, /<div class="rt-table-wrap" data-rt-scale="0.75"/, scaled)
+
+  const adjusted = html('\\adjustbox{max width=0.9\\textwidth, center}{\\begin{tabular}{l} a \\end{tabular}}')
+  assert.match(adjusted, /<div class="rt-table-wrap" data-rt-fit="90"/, adjusted)
+
+  // Non-table content inside a scaling box renders inline without a table wrap.
+  const inline = html('Before \\scalebox{0.8}{small} after.')
+  assert.ok(text(inline).includes('Before small after.'), inline)
+})

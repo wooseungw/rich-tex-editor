@@ -274,9 +274,9 @@ const WRAPPERS: Record<string, Wrap> = {
   mbox: w('span', 'rt-mbox'), hbox: w('span', 'rt-mbox'), makebox: w('span', 'rt-mbox', 'oo'),
   fbox: w('span', 'rt-fbox', '', true), framebox: w('span', 'rt-fbox', 'oo', true), boxed: w('span', 'rt-fbox'),
   colorbox: w('span', 'rt-colorbox', 'om', true), fcolorbox: w('span', 'rt-fbox', 'omm', true),
-  parbox: w('span', 'rt-parbox', 'ooom', true), raisebox: w('', '', 'moo'), resizebox: w('', '', 'smm', true),
-  scalebox: w('', '', 'mo', true), rotatebox: w('', '', 'om', true), reflectbox: w('', '', '', true),
-  adjustbox: w('', '', 'm', true), centerline: w('span', 'rt-centerline'), leftline: w(''), rightline: w(''),
+  parbox: w('span', 'rt-parbox', 'ooom', true), raisebox: w('', '', 'moo'),
+  rotatebox: w('', '', 'om', true), reflectbox: w('', '', '', true),
+  centerline: w('span', 'rt-centerline'), leftline: w(''), rightline: w(''),
   smash: w('', '', 'o'), makecell: w('', '', 'o'), thead: w('b', '', 'o'), shortstack: w('', '', 'o'),
   multirow: w('', '', 'momo'), multicolumn: w('', '', 'mm'), foreignlanguage: w('', '', 'om'), text: w(''),
   textcolor: w('span', 'rt-color', 'om'), hyperlink: w('', '', 'm'), hypertarget: w('', '', 'm'),
@@ -304,6 +304,66 @@ function framedMinipage(html: string, cls: string): string | null {
   for (let m = tags.exec(s); m !== null; m = tags.exec(s)) {
     depth += m[1] ? -1 : 1
     if (depth === 0) return m.index + m[0].length === s.length ? `<div class="rt-minipage ${cls}"${s.slice(MINIPAGE_OPEN.length)}` : null
+  }
+  return null
+}
+
+const TABLE_WRAP_OPEN = '<div class="rt-table-wrap'
+
+function parseScaleFactor(raw: string): number | null {
+  const n = parseFloat(raw.trim())
+  if (!Number.isFinite(n) || n <= 0) return null
+  return Math.round(Math.min(2, Math.max(0.1, n)) * 1000) / 1000
+}
+
+function scalingAttrs(kind: 'resizebox' | 'scalebox' | 'adjustbox', arg: string): string {
+  if (kind === 'resizebox') {
+    const pct = arg.trim() === '!' ? null : widthPercent(arg)
+    return pct !== null ? ` data-rt-fit="${pct}"` : ''
+  }
+  if (kind === 'scalebox') {
+    const s = parseScaleFactor(arg)
+    return s !== null ? ` data-rt-scale="${s}"` : ''
+  }
+  let fit: number | null = null
+  let scale: number | null = null
+  for (const part of arg.split(',')) {
+    const eq = part.indexOf('=')
+    if (eq === -1) continue
+    const key = part.slice(0, eq).trim().toLowerCase()
+    const val = part.slice(eq + 1).trim()
+    if (key === 'width' || key === 'max width') {
+      const pct = widthPercent(val)
+      if (pct !== null) fit = pct
+    } else if (key === 'scale') {
+      const s = parseScaleFactor(val)
+      if (s !== null) scale = s
+    }
+  }
+  return `${fit !== null ? ` data-rt-fit="${fit}"` : ''}${scale !== null ? ` data-rt-scale="${scale}"` : ''}`
+}
+
+/**
+ * `\resizebox{\textwidth}{!}{\begin{tabular}…}`, `\scalebox{0.8}{…}` or `\adjustbox{…}{…}` around
+ * a table: records target width (`data-rt-fit`) or explicit scale (`data-rt-scale`) directly on
+ * `.rt-table-wrap` and carries the enclosing alignment (`\centering` etc.) onto it. Null when the
+ * box holds anything besides one table wrap.
+ */
+function scaledTableWrap(html: string, attrs: string, align: string | null): string | null {
+  const s = html.trim()
+  if (!s.startsWith(TABLE_WRAP_OPEN)) return null
+  let depth = 0
+  const tags = /<(\/?)div\b[^>]*>/g
+  for (let m = tags.exec(s); m !== null; m = tags.exec(s)) {
+    depth += m[1] ? -1 : 1
+    if (depth === 0) {
+      if (m.index + m[0].length !== s.length) return null
+      const closeQuote = s.indexOf('"', TABLE_WRAP_OPEN.length)
+      if (closeQuote === -1) return null
+      const existingCls = s.slice(12, closeQuote)
+      const addAlign = align && !/\brt-al-[lcr]\b/.test(existingCls) ? ` rt-al-${align}` : ''
+      return `<div class="${existingCls}${addAlign}"${attrs}${s.slice(closeQuote + 1)}`
+    }
   }
   return null
 }
@@ -1606,6 +1666,25 @@ class Renderer {
       this.accent(sink, name, end)
       return null
     }
+    if (name === 'resizebox' || name === 'scalebox' || name === 'adjustbox') {
+      let arg = ''
+      if (name === 'resizebox') {
+        this.star(end)
+        arg = this.raw(this.readArg(end))
+        this.readArg(end)
+      } else if (name === 'scalebox') {
+        arg = this.raw(this.readArg(end))
+        this.readOpt(end)
+      } else {
+        arg = this.raw(this.readArg(end))
+      }
+      const html = this.inline(this.readArg(end, true))
+      const attrs = scalingAttrs(name, arg)
+      const table = scaledTableWrap(html, attrs, sink.align)
+      if (table !== null) this.block(sink, table)
+      else this.put(sink, html)
+      return null
+    }
     const wrap = WRAPPERS[name]
     if (wrap !== undefined) {
       this.skipSpec(wrap.skip, end)
@@ -2826,7 +2905,10 @@ class Renderer {
     }
     this.pos = after
     const wrapCls = `rt-table-wrap${sink.align ? ` rt-al-${sink.align}` : ''}${isArray ? ' rt-array' : ''}`
-    this.block(sink, `<div class="${wrapCls}" data-line="${line}">${caption.html}<table class="rt-tabular"><tbody>${html}</tbody></table></div>`)
+    this.block(
+      sink,
+      `<div class="${wrapCls}" data-line="${line}">${caption.html}<div class="rt-table-stage"><table class="rt-tabular"><tbody>${html}</tbody></table></div></div>`
+    )
   }
 
   /** Splits a tabular body into rows of cell ranges, peeling rules, longtable markers and captions

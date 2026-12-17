@@ -636,6 +636,25 @@ mark.rt-hl {
   scrollbar-width: thin;
   text-indent: 0;
 }
+.rt-table-stage {
+  display: inline-block;
+  vertical-align: top;
+  text-align: left;
+}
+.rt-table-stage.rt-table-scaled {
+  display: block;
+  margin: 0 auto;
+  overflow: hidden;
+}
+.rt-table-stage.rt-table-scaled > .rt-tabular {
+  display: table;
+}
+.rt-table-wrap.rt-al-l .rt-table-stage.rt-table-scaled {
+  margin-left: 0;
+}
+.rt-table-wrap.rt-al-r .rt-table-stage.rt-table-scaled {
+  margin-right: 0;
+}
 .rt-tabular {
   display: inline-table;
   border-collapse: collapse;

@@ -915,16 +915,16 @@ body {
 }
 .cm-rt-table {
   display: block;
-  padding: 4px 0;
-  border-radius: var(--rt-radius);
   text-align: center;
   cursor: pointer;
 }
-.cm-rt-table:hover {
-  background: color-mix(in srgb, var(--rt-link) 6%, transparent);
-}
 .cm-rt-table .rt-table-wrap {
   margin: 0;
+  padding: 4px 0;
+  border-radius: var(--rt-radius);
+}
+.cm-rt-table:hover .rt-table-wrap {
+  background: color-mix(in srgb, var(--rt-link) 6%, transparent);
 }
 .cm-rt-footnote-tooltip {
   display: flex;

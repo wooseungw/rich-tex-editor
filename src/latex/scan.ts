@@ -412,10 +412,11 @@ export const TABLE_ENVIRONMENTS: ReadonlySet<string> = new Set([
   'longtable*'
 ])
 
-/** `\resizebox{w}{h}{` or `\scalebox{s}[v]{` opened right before a table (a `%` may end its line). */
-const SCALING_BOX_OPEN = /\\(?:resizebox\*?\s*\{[^{}]*\}\s*\{[^{}]*\}|scalebox\s*\{[^{}]*\}(?:\s*\[[^\]]*\])?)\s*\{(?:[ \t]*%[^\n]*\n)?\s*$/
+/** `\resizebox{w}{h}{`, `\scalebox{s}[v]{` or `\adjustbox{keys}{` opened right before a table. */
+const SCALING_BOX_OPEN =
+  /\\(?:resizebox\*?\s*\{[^{}]*\}\s*\{[^{}]*\}|scalebox\s*\{[^{}]*\}(?:\s*\[[^\]]*\])?|adjustbox\s*\{[^{}]*\})\s*\{(?:[ \t]*(?:%[^\n]*)?\n)*[ \t]*$/
 /** The `}` that closes that box, right after the table's `\end{…}`. */
-const SCALING_BOX_CLOSE = /^(?:[ \t]*%[^\n]*\n)*\s*\}/
+const SCALING_BOX_CLOSE = /^(?:[ \t]*(?:%[^\n]*)?\n)*[ \t]*\}/
 
 /**
  * The box around a table or picture that only scales it, as in `\resizebox{\textwidth}{!}{%` …

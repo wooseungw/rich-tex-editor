@@ -1,4 +1,5 @@
 import { uiText } from '../i18n/index'
+import { fitTables } from './table-layout'
 
 /**
  * The rendered document beside the source in split mode. Blocks carry `data-line` (the source
@@ -10,6 +11,8 @@ export class PreviewPane {
   private lines: number[] = []
   private tops: number[] = []
   private stale = true
+  private fitRaf = 0
+  private lastPaneWidth = 0
 
   constructor() {
     this.root = document.createElement('div')
@@ -19,15 +22,37 @@ export class PreviewPane {
     this.content = document.createElement('div')
     this.content.className = 'rt-preview'
     this.root.append(this.content)
-    new ResizeObserver(() => {
+    const observer = new ResizeObserver(() => {
       this.stale = true
-    }).observe(this.content)
+      const w = this.root.clientWidth
+      if (w > 0 && w !== this.lastPaneWidth) this.scheduleFit()
+    })
+    observer.observe(this.content)
+    observer.observe(this.root)
+    void document.fonts?.ready.then(() => this.scheduleFit())
   }
 
   /** `html` comes from the preview renderer, which escapes every piece of source text. */
   setHtml(html: string): void {
     this.content.innerHTML = html
     this.stale = true
+    if (this.root.clientWidth > 0) {
+      this.lastPaneWidth = this.root.clientWidth
+      fitTables(this.content, this.root)
+    } else {
+      this.scheduleFit()
+    }
+  }
+
+  private scheduleFit(): void {
+    if (this.fitRaf) return
+    this.fitRaf = requestAnimationFrame(() => {
+      this.fitRaf = 0
+      const w = this.root.clientWidth
+      if (w <= 0) return
+      this.lastPaneWidth = w
+      if (fitTables(this.content, this.root)) this.stale = true
+    })
   }
 
   private measure(): void {
